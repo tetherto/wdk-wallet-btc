@@ -31,6 +31,8 @@ const OP_0 = 0x00
 const OP_1 = 0x51
 const OP_16 = 0x60
 
+const P2PKH_SCRIPT_BYTES = 25
+
 /**
  * @param {Uint8Array} script - The output's scriptPubKey.
  * @returns {boolean} Whether the script is a witness program.
@@ -43,22 +45,47 @@ function isWitnessProgram (script) {
 }
 
 /**
- * Returns the dust limit of an output: the value below which the output costs more to spend than the dust relay fee rate allows.
- *
- * Follows Bitcoin Core's `GetDustThreshold`. The size is the serialized output plus the input that would spend it, which is estimated
- * as a single-signature spend, with the witness discount applied to the unlock bytes of witness programs.
- *
- * @param {Uint8Array} script - The output's scriptPubKey.
+ * @param {number} scriptBytes - The length of the output's scriptPubKey.
+ * @param {boolean} isWitness - Whether the scriptPubKey is a witness program.
  * @returns {bigint} The dust limit in satoshis.
  */
-export function getDustLimit (script) {
-  const outputBytes = OUTPUT_VALUE_BYTES + OUTPUT_SCRIPT_LENGTH_BYTES + script.length
+function getDustThreshold (scriptBytes, isWitness) {
+  const outputBytes = OUTPUT_VALUE_BYTES + OUTPUT_SCRIPT_LENGTH_BYTES + scriptBytes
 
-  const unlockBytes = isWitnessProgram(script)
-    ? Math.floor(INPUT_UNLOCK_BYTES / WITNESS_SCALE_FACTOR)
+  const unlockBytes = isWitness
+    ? Math.ceil(INPUT_UNLOCK_BYTES / WITNESS_SCALE_FACTOR)
     : INPUT_UNLOCK_BYTES
 
   const inputBytes = INPUT_OUTPOINT_BYTES + INPUT_SCRIPT_LENGTH_BYTES + unlockBytes + INPUT_SEQUENCE_BYTES
 
   return DUST_RELAY_FEE_RATE * BigInt(outputBytes + inputBytes)
+}
+
+/**
+ * Returns the dust limit of an output: the value below which the output costs more to spend than the dust relay fee rate allows.
+ *
+ * Follows Bitcoin Core's `GetDustThreshold`. The size is the serialized output plus the input that would spend it, which is estimated
+ * as a single-signature spend, with the witness discount applied to the unlock bytes of witness programs.
+ *
+ * Deliberately stricter than Core for witness programs: the discounted unlock bytes are rounded up where Core rounds down, so the limit
+ * is never below Core's (P2WPKH is 297 where Core's is 294). This matches `@bitcoinerlab/coinselect`, whose change-dust decisions
+ * would otherwise disagree with this limit. Do not change the rounding to match Core.
+ *
+ * @param {Uint8Array} script - The output's scriptPubKey.
+ * @returns {bigint} The dust limit in satoshis.
+ */
+export function getDustLimit (script) {
+  return getDustThreshold(script.length, isWitnessProgram(script))
+}
+
+/**
+ * Returns the highest dust limit among the outputs that can be paid to an address.
+ *
+ * Spending a non-witness output costs the most, and P2PKH has the longest non-witness script that has an address.
+ * Witness programs are at most 42 bytes long and stay below it.
+ *
+ * @returns {bigint} The dust limit in satoshis.
+ */
+export function getMaxDustLimit () {
+  return getDustThreshold(P2PKH_SCRIPT_BYTES, false)
 }
