@@ -6,7 +6,7 @@ import { networks, payments } from 'bitcoinjs-lib'
 import { ValueError } from '@tetherto/wdk-wallet'
 
 import { BIP32, Output } from '../../src/crypto-engine.js'
-import { getAddressDescriptor, getDescriptor } from '../../src/primitives/descriptor.js'
+import { getAddressDescriptor, getDescriptor, getScriptType } from '../../src/primitives/descriptor.js'
 
 // BIP-84 test vectors (mnemonic "abandon ... about", account 0, mainnet).
 const MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
@@ -182,5 +182,27 @@ describe('getAddressDescriptor', () => {
 
   test.each([BIP84_RECEIVE_ADDRESS, BIP44_RECEIVE_ADDRESS])('should build an output for the address %s', (address) => {
     expect(getAddress(getAddressDescriptor(address))).toBe(address)
+  })
+})
+
+describe('getScriptType', () => {
+  const addressOutput = (address) => new Output({ descriptor: getAddressDescriptor(address), network: networks.bitcoin })
+
+  test.each([
+    ['p2wpkh', BIP84_RECEIVE_ADDRESS],
+    ['p2pkh', BIP44_RECEIVE_ADDRESS]
+  ])('should return %s for the address %s', (type, address) => {
+    expect(getScriptType(addressOutput(address))).toBe(type)
+  })
+
+  test.each([
+    ['p2sh', '3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy'],
+    ['p2wsh', 'bc1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qccfmv3'],
+    ['p2tr', 'bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr']
+  ])('should throw for a %s address', (_, address) => {
+    const run = () => getScriptType(addressOutput(address))
+
+    expect(run).toThrow(ValueError)
+    expect(run).toThrow('The output is neither a p2pkh nor a p2wpkh output.')
   })
 })

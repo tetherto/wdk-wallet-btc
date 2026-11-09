@@ -18,11 +18,13 @@ import { WalletAccountReadOnly, NoSuchElementError, TransactionError, Transactio
 
 import { coinselect } from '@bitcoinerlab/coinselect'
 
-import { address as btcAddress, networks, Transaction } from 'bitcoinjs-lib'
+import { networks, Transaction } from 'bitcoinjs-lib'
 
 import FailoverProvider from '@tetherto/wdk-failover-provider'
 
 import { Output, bitcoinMessage } from './crypto-engine.js'
+
+import { getAddressDescriptor, getAddressScript, getScriptType } from './primitives/descriptor.js'
 
 import { assertNoBipOption, resolveNetwork } from './primitives/index.js'
 
@@ -107,15 +109,6 @@ import { BlockbookClient, ElectrumTcp, ElectrumSsl, ElectrumTls, ElectrumWs } fr
 const MIN_TX_FEE_SATS = 141
 const MAX_UTXO_INPUTS = 200
 const FINAL_CONFIRMATIONS = 6
-
-const BIP_BY_ADDRESS_PREFIX = {
-  1: 44,
-  m: 44,
-  n: 44,
-  bc1q: 84,
-  tb1q: 84,
-  bcrt1q: 84
-}
 
 /** @implements {IDisposable} */
 export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
@@ -232,7 +225,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
    *
    * @param {BtcTransaction} tx - The transaction.
    * @returns {Promise<Omit<TransactionResult, 'hash'>>} The transaction's quotes.
-   * @throws {ValueError} If the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
+   * @throws {ValueError} If an address is invalid, the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
    * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
    */
   async quoteSendTransaction ({ to, value, feeRate, confirmationTarget = 1 }) {
@@ -422,6 +415,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
    * @param {number | bigint} [opts.feeRate] - Fee rate in sat/vB. If omitted, estimated via the client.
    * @param {string} [opts.to] - The recipient's address. If omitted, the highest dust limit is assumed for the recipient.
    * @returns {Promise<BtcMaxSpendableResult>} The estimated maximum spendable result.
+   * @throws {ValueError} If `opts.to` is not a valid address of the account's network.
    */
   async getMaxSpendable (opts = {}) {
     await this._ensureConnected()
@@ -470,9 +464,9 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
     const twoOutputsVSize = txOverheadVBytes + (inputCount * inputVBytes) + (2 * outputVBytes)
     const twoOutputsFeeSats = Math.max(Math.ceil(twoOutputsVSize * feeRate), MIN_TX_FEE_SATS)
 
-    const changeDustLimit = getDustLimit(btcAddress.toOutputScript(fromAddress, this._network))
+    const changeDustLimit = getDustLimit(getAddressScript(fromAddress, this._network))
     const recipientDustLimit = opts.to
-      ? getDustLimit(btcAddress.toOutputScript(opts.to, this._network))
+      ? getDustLimit(getAddressScript(opts.to, this._network))
       : getMaxDustLimit()
 
     const twoOutputsRecipientAmountSats = totalInputValueSats - twoOutputsFeeSats - Number(changeDustLimit)
@@ -602,7 +596,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
    * @param {number | bigint} tx.amount - The amount to send (in satoshis).
    * @param {number | bigint} tx.feeRate - The fee rate (in sats/vB).
    * @returns {Promise<SpendPlan>} - The spend plan.
-   * @throws {ValueError} If the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
+   * @throws {ValueError} If an address is invalid, the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
    * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
    */
   async _planSpend ({ fromAddress, toAddress, amount, feeRate }) {
@@ -611,8 +605,8 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
 
     const network = this._network
 
-    const fromAddressScript = btcAddress.toOutputScript(fromAddress, network)
-    const toAddressScript = btcAddress.toOutputScript(toAddress, network)
+    const fromAddressScript = getAddressScript(fromAddress, network)
+    const toAddressScript = getAddressScript(toAddress, network)
 
     const toAddressDustLimit = getDustLimit(toAddressScript)
 
@@ -620,10 +614,9 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
       throw new ValueError(`The amount must be at least the dust limit (= ${toAddressDustLimit}).`)
     }
 
-    const fromAddressPrefix = Object.keys(BIP_BY_ADDRESS_PREFIX).find(p => fromAddress.startsWith(p))
-    const fromAddressScriptType = BIP_BY_ADDRESS_PREFIX[fromAddressPrefix] === 84 ? 'p2wpkh' : 'p2pkh'
-    const fromAddressOutput = new Output({ descriptor: `addr(${fromAddress})`, network })
-    const toAddressOutput = new Output({ descriptor: `addr(${toAddress})`, network })
+    const fromAddressOutput = new Output({ descriptor: getAddressDescriptor(fromAddress), network })
+    const fromAddressScriptType = getScriptType(fromAddressOutput)
+    const toAddressOutput = new Output({ descriptor: getAddressDescriptor(toAddress), network })
 
     const chainUtxos = await this._client.listUnspent(fromAddress)
 

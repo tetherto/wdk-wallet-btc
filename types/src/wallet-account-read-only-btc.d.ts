@@ -80,7 +80,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly impl
      *
      * @param {BtcTransaction} tx - The transaction.
      * @returns {Promise<Omit<TransactionResult, 'hash'>>} The transaction's quotes.
-     * @throws {ValueError} If the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
+     * @throws {ValueError} If an address is invalid, the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
      * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
      */
     quoteSendTransaction({ to, value, feeRate, confirmationTarget }: BtcTransaction): Promise<Omit<TransactionResult, "hash">>;
@@ -164,6 +164,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly impl
      * @param {number | bigint} [opts.feeRate] - Fee rate in sat/vB. If omitted, estimated via the client.
      * @param {string} [opts.to] - The recipient's address. If omitted, the highest dust limit is assumed for the recipient.
      * @returns {Promise<BtcMaxSpendableResult>} The estimated maximum spendable result.
+     * @throws {ValueError} If `opts.to` is not a valid address of the account's network.
      */
     getMaxSpendable(opts?: {
         feeRate?: number | bigint;
@@ -204,7 +205,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly impl
      * @param {number | bigint} tx.amount - The amount to send (in satoshis).
      * @param {number | bigint} tx.feeRate - The fee rate (in sats/vB).
      * @returns {Promise<SpendPlan>} - The spend plan.
-     * @throws {ValueError} If the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
+     * @throws {ValueError} If an address is invalid, the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
      * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
      */
     protected _planSpend({ fromAddress, toAddress, amount, feeRate }: {

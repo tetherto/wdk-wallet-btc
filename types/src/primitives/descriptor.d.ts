@@ -13,8 +13,27 @@ export function getDescriptor(params: DescriptorParams): string;
  * @returns {string} The descriptor.
  */
 export function getAddressDescriptor(address: string): string;
+/**
+ * Returns the scriptPubKey of an address.
+ *
+ * @param {string} address - The address.
+ * @param {Network} network - The network the address must belong to.
+ * @returns {Uint8Array} The script.
+ * @throws {ValueError} If the address is invalid or belongs to another network.
+ */
+export function getAddressScript(address: string, network: Network): Uint8Array;
+/**
+ * Returns the script type of an output.
+ *
+ * @param {OutputInstance} output - The output.
+ * @returns {ScriptType} The script type.
+ * @throws {ValueError} If the output is neither a P2PKH nor a P2WPKH output.
+ */
+export function getScriptType(output: OutputInstance): ScriptType;
 export type ScriptType = import("./index.js").ScriptType;
 export type BIP32Interface = import("bip32").BIP32Interface;
+export type OutputInstance = import("@bitcoinerlab/descriptors").OutputInstance;
+export type Network = import("bitcoinjs-lib").Network;
 /**
  * The key origin of a descriptor key, as defined by BIP-380.
  */

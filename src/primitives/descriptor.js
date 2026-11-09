@@ -14,10 +14,13 @@
 'use strict'
 
 import { keyExpressionBIP32 } from '@bitcoinerlab/descriptors'
+import { address as btcAddress } from 'bitcoinjs-lib'
 import { ValueError } from '@tetherto/wdk-wallet'
 
 /** @typedef {import('./index.js').ScriptType} ScriptType */
 /** @typedef {import('bip32').BIP32Interface} BIP32Interface */
+/** @typedef {import('@bitcoinerlab/descriptors').OutputInstance} OutputInstance */
+/** @typedef {import('bitcoinjs-lib').Network} Network */
 
 /**
  * The key origin of a descriptor key, as defined by BIP-380.
@@ -130,4 +133,36 @@ export function getDescriptor ({ type, ...key }) {
  */
 export function getAddressDescriptor (address) {
   return `addr(${address})`
+}
+
+/**
+ * Returns the scriptPubKey of an address.
+ *
+ * @param {string} address - The address.
+ * @param {Network} network - The network the address must belong to.
+ * @returns {Uint8Array} The script.
+ * @throws {ValueError} If the address is invalid or belongs to another network.
+ */
+export function getAddressScript (address, network) {
+  try {
+    return btcAddress.toOutputScript(address, network)
+  } catch {
+    throw new ValueError(`Invalid address: '${address}'.`)
+  }
+}
+
+/**
+ * Returns the script type of an output.
+ *
+ * @param {OutputInstance} output - The output.
+ * @returns {ScriptType} The script type.
+ * @throws {ValueError} If the output is neither a P2PKH nor a P2WPKH output.
+ */
+export function getScriptType (output) {
+  const { isPKH, isWPKH } = output.guessOutput()
+
+  if (isPKH) return 'p2pkh'
+  if (isWPKH) return 'p2wpkh'
+
+  throw new ValueError('The output is neither a p2pkh nor a p2wpkh output.')
 }
