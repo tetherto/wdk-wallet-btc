@@ -257,13 +257,17 @@ export default class ElectrumWs {
    * Returns unspent transaction outputs for an address.
    *
    * @param {string} address - The bitcoin address.
+   * @param {Object} [opts] - The options.
+   * @param {boolean} [opts.confirmed] - If true, only outputs included in a block are returned (default: false).
    * @returns {Promise<ChainUtxo[]>} List of UTXOs.
    */
-  async listUnspent (address) {
+  async listUnspent (address, { confirmed = false } = {}) {
     /** @type {ElectrumUnspent[]} */
     const unspent = await this._request('blockchain.scripthash.listunspent', [toScriptHash(address, this._network)])
 
-    return fromElectrumUnspent(unspent)
+    const utxos = confirmed ? unspent.filter(({ height }) => height > 0) : unspent
+
+    return fromElectrumUnspent(utxos)
   }
 
   /**
