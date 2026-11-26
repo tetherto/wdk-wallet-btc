@@ -493,6 +493,17 @@ describe('SeedSignerBtc', () => {
       child.dispose()
       root.dispose()
     })
+
+    test('should throw a disposal error after dispose', async () => {
+      const signer = new SeedSignerBtc(VALID_SEED_PHRASE, REGTEST_ACCOUNT_PATH, REGTEST_CONFIG)
+
+      signer.dispose()
+
+      const promise = signer.getExtendedPublicKey()
+
+      await expect(promise).rejects.toThrow(DisposalError)
+      await expect(promise).rejects.toThrow('The signer has been disposed.')
+    })
   })
 
   describe('sign', () => {
