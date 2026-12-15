@@ -558,9 +558,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
   async _buildSignedTransaction ({ to, value, feeRate, confirmationTarget = 1 }) {
     await this._ensureConnected()
     const address = await this.getAddress()
-    if (!feeRate) {
-      feeRate = await this._client.estimateFee(confirmationTarget)
-    }
+    feeRate = await this._resolveFeeRate(feeRate, confirmationTarget)
 
     value = BigInt(value)
     const chainUtxos = await this._client.listSpendable(address)
