@@ -226,9 +226,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
 
     const address = await this.getAddress()
 
-    if (!feeRate) {
-      feeRate = await this._client.estimateFee(confirmationTarget)
-    }
+    feeRate = await this._resolveFeeRate(feeRate, confirmationTarget)
 
     value = BigInt(value)
     const chainUtxos = await this._client.listSpendable(address)
@@ -421,7 +419,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
     await this._ensureConnected()
 
     const fromAddress = await this.getAddress()
-    const feeRate = opts.feeRate ? opts.feeRate : await this._client.estimateFee(1)
+    const feeRate = await this._resolveFeeRate(opts.feeRate)
     const chainUtxos = await this._client.listSpendable(fromAddress)
 
     try {
@@ -529,5 +527,17 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
    */
   async _ensureConnected () {
     await this._client.connect()
+  }
+
+  /**
+   * Resolves the fee rate of a transaction: the given one, or an estimate from the client if none is given.
+   *
+   * @protected
+   * @param {number | bigint} [feeRate] - The fee rate in sat/vB.
+   * @param {number} [confirmationTarget] - The confirmation target of the estimate, in blocks (default: 1).
+   * @returns {Promise<number>} The fee rate in sat/vB.
+   */
+  async _resolveFeeRate (feeRate, confirmationTarget = 1) {
+    return feeRate ? Number(feeRate) : await this._client.estimateFee(confirmationTarget)
   }
 }

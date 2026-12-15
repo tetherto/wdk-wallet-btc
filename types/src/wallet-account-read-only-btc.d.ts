@@ -179,6 +179,15 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly impl
      */
     protected _ensureConnected(): Promise<void>;
     /**
+     * Resolves the fee rate of a transaction: the given one, or an estimate from the client if none is given.
+     *
+     * @protected
+     * @param {number | bigint} [feeRate] - The fee rate in sat/vB.
+     * @param {number} [confirmationTarget] - The confirmation target of the estimate, in blocks (default: 1).
+     * @returns {Promise<number>} The fee rate in sat/vB.
+     */
+    protected _resolveFeeRate(feeRate?: number | bigint, confirmationTarget?: number): Promise<number>;
+    /**
      * Creates a bitcoin client from a descriptor, or returns the client as-is if already instantiated.
      *
      * @protected
