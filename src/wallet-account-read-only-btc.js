@@ -18,6 +18,9 @@ import { WalletAccountReadOnly, AssertionError, NoSuchElementError, TransactionE
 
 import { networks, Transaction } from 'bitcoinjs-lib'
 
+import pLimit from 'p-limit'
+import { LRUCache } from 'lru-cache'
+
 import FailoverProvider from '@tetherto/wdk-failover-provider'
 
 import { bitcoinMessage } from './crypto-engine.js'
@@ -39,6 +42,7 @@ import { planSpend, planSweep } from './primitives/psbt.js'
 /** @typedef {import('./primitives/index.js').ScriptType} ScriptType */
 /** @typedef {import('bitcoinjs-lib').Network} Network */
 /** @typedef {import('bitcoinjs-lib').Transaction} BtcTransactionReceipt */
+/** @typedef {import('p-limit').LimitFunction} LimitFunction */
 
 /** @typedef {import('@tetherto/wdk-wallet').IDisposable} IDisposable */
 /** @typedef {import('@tetherto/wdk-wallet').TransactionResult} TransactionResult */
@@ -102,6 +106,8 @@ import { planSpend, planSweep } from './primitives/psbt.js'
  */
 
 const FINAL_CONFIRMATIONS = 6
+const MAX_CONCURRENT_REQUESTS = 8
+const MAX_CACHE_ENTRIES = 1000
 
 /** @implements {IDisposable} */
 export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
@@ -165,6 +171,22 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
      * @type {boolean}
      */
     this._disposed = false
+
+    /**
+     * The raw hex of the verified transactions fetched so far, by txid.
+     *
+     * @protected
+     * @type {LRUCache<string, string>}
+     */
+    this._txCache = new LRUCache({ max: MAX_CACHE_ENTRIES })
+
+    /**
+     * Limits the number of concurrent transaction requests.
+     *
+     * @protected
+     * @type {LimitFunction}
+     */
+    this._limitConcurrency = pLimit(MAX_CONCURRENT_REQUESTS)
   }
 
   /**
@@ -278,15 +300,9 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
       return null
     }
 
-    const hex = await this._client.getTransaction(hash)
+    const hexes = await this._getTxs([hash])
 
-    const transaction = Transaction.fromHex(hex)
-
-    if (transaction.getId() !== hash) {
-      throw new AssertionError(`Transaction id mismatch for ${hash}.`)
-    }
-
-    return transaction
+    return Transaction.fromHex(hexes[hash])
   }
 
   /**
@@ -317,11 +333,8 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
       throw new NoSuchElementError(`No transaction found for '${txid}'.`)
     }
 
-    const transaction = Transaction.fromHex(await this._client.getTransaction(txid))
-
-    if (transaction.getId() !== txid) {
-      throw new AssertionError(`Transaction id mismatch for ${txid}.`)
-    }
+    const hexes = await this._getTxs([txid])
+    const transaction = Transaction.fromHex(hexes[txid])
 
     if (!item.height || item.height <= 0) {
       return {
@@ -380,6 +393,45 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
     }
 
     return tip - height + 1
+  }
+
+  /**
+   * Fetches the raw transactions with the given ids, concurrently, verifying each one's id.
+   *
+   * @protected
+   * @param {string[]} txids - The transaction ids (duplicates are fetched once).
+   * @returns {Promise<{ [txId: string]: string }>} The raw hex of the transactions, by txid.
+   * @throws {AssertionError} If a fetched transaction's id doesn't match the requested one.
+   */
+  async _getTxs (txids) {
+    const hexes = {}
+    const missing = []
+
+    for (const txid of new Set(txids)) {
+      const cached = this._txCache.get(txid)
+
+      if (cached) {
+        hexes[txid] = cached
+      } else {
+        missing.push(txid)
+      }
+    }
+
+    const fetchHex = txid => this._limitConcurrency(() => this._client.getTransaction(txid))
+    const fetched = await Promise.all(missing.map(fetchHex))
+
+    for (const [index, txid] of missing.entries()) {
+      const hex = fetched[index]
+
+      if (Transaction.fromHex(hex).getId() !== txid) {
+        throw new AssertionError(`Transaction id mismatch for ${txid}.`)
+      }
+
+      this._txCache.set(txid, hex)
+      hexes[txid] = hex
+    }
+
+    return hexes
   }
 
   /**

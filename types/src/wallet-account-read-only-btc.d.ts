@@ -54,6 +54,20 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly impl
     /** @private */
     private _disposed;
     /**
+     * The raw hex of the verified transactions fetched so far, by txid.
+     *
+     * @protected
+     * @type {LRUCache<string, string>}
+     */
+    protected _txCache: LRUCache<string, string>;
+    /**
+     * Limits the number of concurrent transaction requests.
+     *
+     * @protected
+     * @type {LimitFunction}
+     */
+    protected _limitConcurrency: LimitFunction;
+    /**
      * True once this account's own {@link dispose} method has been called.
      *
      * @type {boolean}
@@ -137,6 +151,17 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly impl
      */
     protected _getConfirmations(height: number): Promise<number | null>;
     /**
+     * Fetches the raw transactions with the given ids, concurrently, verifying each one's id.
+     *
+     * @protected
+     * @param {string[]} txids - The transaction ids (duplicates are fetched once).
+     * @returns {Promise<{ [txId: string]: string }>} The raw hex of the transactions, by txid.
+     * @throws {AssertionError} If a fetched transaction's id doesn't match the requested one.
+     */
+    protected _getTxs(txids: string[]): Promise<{
+        [txId: string]: string;
+    }>;
+    /**
      * The default poll cadence for {@link waitForTransaction}, in milliseconds. Set to 30 seconds to suit bitcoin's ~10-minute block time.
      *
      * @type {number}
@@ -216,6 +241,8 @@ export type OutputInstance = import("@bitcoinerlab/descriptors").OutputInstance;
 export type ScriptType = import("./primitives/index.js").ScriptType;
 export type Network = import("bitcoinjs-lib").Network;
 export type BtcTransactionReceipt = import("bitcoinjs-lib").Transaction;
+export type LRUCache<K extends {}, V extends {}> = import("lru-cache").LRUCache<K, V>;
+export type LimitFunction = import("p-limit").LimitFunction;
 export type IDisposable = import("@tetherto/wdk-wallet").IDisposable;
 export type TransactionResult = import("@tetherto/wdk-wallet").TransactionResult;
 export type TransferOptions = import("@tetherto/wdk-wallet").TransferOptions;
