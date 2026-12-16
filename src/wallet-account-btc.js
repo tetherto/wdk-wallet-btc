@@ -14,7 +14,6 @@
 'use strict'
 
 import { address as btcAddress, Psbt, Transaction } from 'bitcoinjs-lib'
-import pLimit from 'p-limit'
 import { LRUCache } from 'lru-cache'
 import { AssertionError, DisposalError, InvalidSignerError, MaximumFeeExceededError, UnsupportedOperationError } from '@tetherto/wdk-wallet'
 
@@ -59,7 +58,6 @@ import { buildPsbt, getSignedTransactionFee, planSpend } from './primitives/psbt
  * @property {string} [recipient] - The receiving address for outgoing transfers.
  */
 
-const MAX_CONCURRENT_REQUESTS = 8
 const MAX_CACHE_ENTRIES = 1000
 const REQUEST_BATCH_SIZE = 64
 const POLLING_INTERVAL = 300
@@ -334,20 +332,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
 
     const myScript = btcAddress.toOutputScript(address, network)
 
-    const txCache = new LRUCache({ max: MAX_CACHE_ENTRIES })
     const prevUtxoCache = new LRUCache({ max: MAX_CACHE_ENTRIES })
-    const limitConcurrency = pLimit(MAX_CONCURRENT_REQUESTS)
-
-    const fetchTransaction = async (txid) => {
-      const cached = txCache.get(txid)
-      if (cached) return cached
-      const hex = await limitConcurrency(() =>
-        this._client.getTransaction(txid)
-      )
-      const tx = Transaction.fromHex(hex)
-      txCache.set(txid, tx)
-      return tx
-    }
 
     const getPrevUtxo = async (input) => {
       const prevTxId = toHex(Uint8Array.from(input.hash).reverse())
@@ -356,7 +341,8 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
       if (cached !== undefined) return cached
       const isCoinbasePrevUtxo = prevTxId === '0'.repeat(64)
       if (isCoinbasePrevUtxo) { prevUtxoCache.set(prevKey, null); return null }
-      const prevTx = await fetchTransaction(prevTxId)
+      const prevHexes = await this._getTxs([prevTxId])
+      const prevTx = Transaction.fromHex(prevHexes[prevTxId])
       const prevTxUtxo = prevTx.outs[input.index] || null
       const prevUtxo = prevTxUtxo ? { script: prevTxUtxo.script, value: BigInt(prevTxUtxo.value) } : null
       prevUtxoCache.set(prevKey, prevUtxo)
@@ -366,7 +352,8 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
     const processHistoryItem = async (item) => {
       let tx
       try {
-        tx = await fetchTransaction(item.tx_hash)
+        const hexes = await this._getTxs([item.tx_hash])
+        tx = Transaction.fromHex(hexes[item.tx_hash])
       } catch (err) {
         console.warn('Failed to fetch transaction', item.tx_hash, err)
         return []
@@ -504,26 +491,9 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
   async _getSignedTransactionFee (transaction) {
     const getPrevTxId = ({ hash }) => toHex(Uint8Array.from(hash).reverse())
 
-    const prevTxs = await this._getPrevTxs(transaction.ins.map(getPrevTxId))
+    const prevTxs = await this._getTxs(transaction.ins.map(getPrevTxId))
 
     return getSignedTransactionFee(transaction, prevTxs)
-  }
-
-  /**
-   * Fetches the raw transactions with the given ids, concurrently.
-   *
-   * @private
-   * @param {string[]} txids - The transaction ids (duplicates are fetched once).
-   * @returns {Promise<{ [txId: string]: string }>} The raw hex of the transactions, by txid.
-   */
-  async _getPrevTxs (txids) {
-    const limitConcurrency = pLimit(MAX_CONCURRENT_REQUESTS)
-
-    return Object.fromEntries(await Promise.all([...new Set(txids)].map(async (txid) => {
-      const hex = await limitConcurrency(() => this._client.getTransaction(txid))
-
-      return [txid, hex]
-    })))
   }
 
   /**
@@ -550,7 +520,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    * @private
    * @param {BtcTransaction} tx - The transaction to build.
    * @returns {Promise<{ tx: { txid: string, hex: string, fee: bigint, vsize: number }, plan: SpendPlan }>} The signed transaction and the spend plan it was built from.
-   * @throws {ValueError} If the amount doesn't clear the dust limit, or an input's previous transaction is missing.
+   * @throws {ValueError} If the amount doesn't clear the dust limit.
    * @throws {AssertionError} If an input's previous transaction doesn't match what was reported, or the signed size exceeds the planned fee.
    * @throws {InvalidSignerError} If the signer returns an invalid PSBT, or doesn't sign every input.
    * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
@@ -570,7 +540,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
       chainUtxos
     })
 
-    const prevTxs = await this._getPrevTxs(plan.inputs.map(({ outpoint: { txid } }) => txid))
+    const prevTxs = await this._getTxs(plan.inputs.map(({ outpoint: { txid } }) => txid))
 
     const keyOrigins = await this._getKeyOrigins()
     const psbt = buildPsbt({ plan, network: this._network, prevTxs, keyOrigins })
