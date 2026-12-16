@@ -1221,7 +1221,7 @@ describe('WalletAccountBtc legacy UTXO verification', () => {
     const promise = account.signTransaction(TRANSACTION)
 
     await expect(promise).rejects.toThrow(AssertionError)
-    await expect(promise).rejects.toThrow('Previous transaction id mismatch')
+    await expect(promise).rejects.toThrow('Transaction id mismatch')
 
     account.dispose()
   })
@@ -1305,7 +1305,7 @@ describe('WalletAccountBtc provider transaction id verification', () => {
     const promise = account.quoteSendTransaction(spend.toHex())
 
     await expect(promise).rejects.toThrow(AssertionError)
-    await expect(promise).rejects.toThrow('Previous transaction id mismatch')
+    await expect(promise).rejects.toThrow('Transaction id mismatch')
 
     account.dispose()
   })
