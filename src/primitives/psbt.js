@@ -30,6 +30,13 @@ import { compare, fromHex, toHex } from 'uint8array-tools'
 /** @typedef {import('bitcoinjs-lib').Network} Network */
 
 /**
+ * A sighash type valid for ECDSA inputs: bitcoinjs's `Transaction.SIGHASH_ALL` (1), `SIGHASH_NONE` (2) and
+ * `SIGHASH_SINGLE` (3), each optionally combined with `SIGHASH_ANYONECANPAY` (0x80), which gives 129, 130 and 131.
+ *
+ * @typedef {1 | 2 | 3 | 129 | 130 | 131} SighashType
+ */
+
+/**
  * Builds and returns a fee-aware funding plan for sending a transaction.
  *
  * Uses descriptors + coinselect to choose inputs, at a given feeRate (sats/vB). Returns the selected
@@ -250,9 +257,10 @@ export function planSweep ({ fromAddress, toAddress, feeRate, network, chainUtxo
  * @param {Network} param.network - The network.
  * @param {{ [txId: string]: string }} param.prevTxs
  * @param {{ [address: string]: KeyOrigin }} [param.keyOrigins] - The key origins by address, attached to the inputs and the change outputs paying those addresses.
+ * @param {SighashType} [param.sighashType] - The sighash type every input's signature must use (default: SIGHASH_ALL).
  * @throws {AssertionError} If the plan's inputs minus its outputs don't add up to its fee.
  */
-export function buildPsbt ({ plan, network, prevTxs, keyOrigins = {} }) {
+export function buildPsbt ({ plan, network, prevTxs, keyOrigins = {}, sighashType = Transaction.SIGHASH_ALL }) {
   verifyUtxos(plan.inputs, prevTxs)
 
   const psbt = new Psbt({ network })
@@ -268,6 +276,7 @@ export function buildPsbt ({ plan, network, prevTxs, keyOrigins = {} }) {
     const baseInput = {
       hash: input.outpoint.txid,
       index: input.outpoint.vout,
+      sighashType,
       ...getBip32Derivation(input.address)
     }
 
