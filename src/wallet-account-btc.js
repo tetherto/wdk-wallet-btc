@@ -22,7 +22,7 @@ import { assertNoBipOption, getBtcDerivationPathPrefix } from './primitives/inde
 import SeedSignerBtc from './signers/seed-signer-btc.js'
 import WalletAccountReadOnlyBtc from './wallet-account-read-only-btc.js'
 import { compare, toHex } from 'uint8array-tools'
-import { BIP32 } from './crypto-engine.js'
+import { BIP32, ecc } from './crypto-engine.js'
 import { buildPsbt, getSignedTransactionFee, planSpend } from './primitives/psbt.js'
 
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccount} IWalletAccount */
@@ -522,7 +522,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    * @returns {Promise<{ tx: { txid: string, hex: string, fee: bigint, vsize: number }, plan: SpendPlan }>} The signed transaction and the spend plan it was built from.
    * @throws {ValueError} If the amount doesn't clear the dust limit.
    * @throws {AssertionError} If an input's previous transaction doesn't match what was reported, or the signed size exceeds the planned fee.
-   * @throws {InvalidSignerError} If the signer returns an invalid PSBT, or doesn't sign every input.
+   * @throws {InvalidSignerError} If the signer returns an invalid PSBT or a missing or invalid signature, or the signed PSBT can't be finalized or extracted.
    * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
    */
   async _buildSignedTransaction ({ to, value, feeRate, confirmationTarget = 1 }) {
@@ -555,13 +555,31 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
       throw new InvalidSignerError('The signer returned an invalid PSBT.', { cause: error })
     }
 
+    let signaturesValid
+
+    try {
+      signaturesValid = psbt.validateSignaturesOfAllInputs((pubkey, hash, signature) => ecc.verify(hash, pubkey, signature))
+    } catch (error) {
+      throw new InvalidSignerError('The signer returned a missing or invalid signature.', { cause: error })
+    }
+
+    if (!signaturesValid) {
+      throw new InvalidSignerError('The signer returned a missing or invalid signature.')
+    }
+
     try {
       psbt.finalizeAllInputs()
     } catch (error) {
       throw new InvalidSignerError('The signer did not sign every input.', { cause: error })
     }
 
-    const signedRawTx = psbt.extractTransaction()
+    let signedRawTx
+
+    try {
+      signedRawTx = psbt.extractTransaction()
+    } catch (error) {
+      throw new InvalidSignerError('The signed PSBT could not be extracted.', { cause: error })
+    }
 
     if (BigInt(Math.ceil(signedRawTx.virtualSize() * plan.feeRate)) > plan.fee) {
       throw new AssertionError('Fee shortfall after signing.')
