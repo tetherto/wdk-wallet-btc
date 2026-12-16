@@ -10,6 +10,7 @@ import { HOST, PORT, ELECTRUM_PORT, ZMQ_PORT, DATA_DIR } from './config.js'
 import { BitcoinCli, Waiter } from './helpers/index.js'
 import { createPrevTx, sweepFee, waitUntil } from './helpers/utils.js'
 
+import { ECPair } from '../src/crypto-engine.js'
 import { WalletAccountBtc, WalletAccountReadOnlyBtc } from '../index.js'
 import SeedSignerBtc from '../src/signers/index.js'
 import { AssertionError, DisposalError, InvalidSignerError, MaximumFeeExceededError, TransactionError, TransactionErrorReason, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
@@ -807,6 +808,50 @@ describe.each(['p2pkh', 'p2wpkh'])('WalletAccountBtc (%s)', (type) => {
 
     test('should reject a signer that returns the PSBT without signing it', async () => {
       const { signer, account } = createAccountWith(async (signer, base64) => base64)
+
+      const promise = account.signTransaction(buildTransaction())
+
+      await expect(promise).rejects.toThrow(InvalidSignerError)
+      await expect(promise).rejects.toThrow('The signer returned a missing or invalid signature.')
+
+      account.dispose()
+      signer.dispose()
+    })
+
+    test('should reject a signer that returns an invalid signature', async () => {
+      const { signer, account } = createAccountWith(async (signer, base64) => {
+        const signed = Psbt.fromBase64(await signer.signPsbt(base64), { network: networks.regtest })
+
+        for (const { partialSig } of signed.data.inputs) {
+          const { signature } = partialSig[0]
+
+          signature[signature.length - 2] ^= 1
+        }
+
+        return signed.toBase64()
+      })
+
+      const promise = account.signTransaction(buildTransaction())
+
+      await expect(promise).rejects.toThrow(InvalidSignerError)
+      await expect(promise).rejects.toThrow('The signer returned a missing or invalid signature.')
+
+      account.dispose()
+      signer.dispose()
+    })
+
+    test('should reject a signer that signs with a sighash type other than SIGHASH_ALL', async () => {
+      const keyPair = ECPair.fromPrivateKey(fromHex(ACCOUNTS[type].keyPair.privateKey), { network: networks.regtest })
+      const { signer, account } = createAccountWith(async (signer, base64) => {
+        const copy = Psbt.fromBase64(base64, { network: networks.regtest })
+
+        copy.data.inputs.forEach((input, index) => {
+          input.sighashType = Transaction.SIGHASH_NONE
+          copy.signInput(index, keyPair, [Transaction.SIGHASH_NONE])
+        })
+
+        return copy.toBase64()
+      })
 
       const promise = account.signTransaction(buildTransaction())
 
