@@ -67,6 +67,7 @@ export function planSweep({ fromAddress, toAddress, feeRate, network, chainUtxos
  * @param {Network} param.network - The network.
  * @param {{ [txId: string]: string }} param.prevTxs
  * @param {{ [address: string]: KeyOrigin }} [param.keyOrigins] - The key origins by address, attached to the inputs and the change outputs paying those addresses.
+ * @param {SighashType} [param.sighashType] - The sighash type every input's signature must use (default: SIGHASH_ALL).
  * @throws {AssertionError} If the plan's inputs minus its outputs don't add up to its fee.
  */
 export function buildPsbt(params: {
@@ -78,6 +79,7 @@ export function buildPsbt(params: {
     keyOrigins?: {
         [address: string]: KeyOrigin;
     };
+    sighashType?: SighashType;
 }): Psbt;
 /**
  * Verifies each input's real previous output — fetched from the
@@ -112,3 +114,8 @@ export type OutputInstance = import("@bitcoinerlab/descriptors").OutputInstance;
 export type Network = import("bitcoinjs-lib").Network;
 export type Psbt = import("bitcoinjs-lib").Psbt;
 export type Transaction = import("bitcoinjs-lib").Transaction;
+/**
+ * A sighash type valid for ECDSA inputs: bitcoinjs's `Transaction.SIGHASH_ALL` (1), `SIGHASH_NONE` (2) and
+ * `SIGHASH_SINGLE` (3), each optionally combined with `SIGHASH_ANYONECANPAY` (0x80), which gives 129, 130 and 131.
+ */
+export type SighashType = 1 | 2 | 3 | 129 | 130 | 131;
