@@ -72,7 +72,7 @@ export class ISignerBtc extends ISigner {
   }
 
   /**
-   * Returns the extended public key (e.g. xpub/tpub).
+   * Returns the extended public key (e.g. xpub/tpub) of the node at the signer's {@link path}, the one whose public key controls the signer's address.
    *
    * @returns {Promise<string>} The extended public key in base58 format.
    * @throws {UnsupportedOperationError} If the signer does not support account derivation.
