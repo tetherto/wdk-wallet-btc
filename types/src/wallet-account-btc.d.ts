@@ -166,7 +166,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc implement
      * Returns the key origins of the account's addresses, if the signer can provide them.
      *
      * @private
-     * @returns {Promise<{ [address: string]: KeyOrigin }>} The key origins by address, empty if the signer has no master fingerprint or derivation path.
+     * @returns {Promise<{ [address: string]: KeyOrigin }>} The key origins by address, empty if the signer has no master fingerprint or derivation path, or can't provide its extended public key.
      */
     private _getKeyOrigins;
     /**
