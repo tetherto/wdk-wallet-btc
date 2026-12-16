@@ -730,6 +730,16 @@ describe.each(['p2pkh', 'p2wpkh'])('WalletAccountBtc (%s)', (type) => {
       account.dispose()
     })
 
+    test('should return no key origins if the signer can\'t provide its extended public key', async () => {
+      const account = createAccountWith({})
+
+      jest.spyOn(account._signer, 'getExtendedPublicKey').mockRejectedValue(new UnsupportedOperationError('getExtendedPublicKey()'))
+
+      expect(await account._getKeyOrigins()).toEqual({})
+
+      account.dispose()
+    })
+
     test('should return no key origins if the signer\'s path is not absolute', async () => {
       const account = createAccountWith({ path: "0'/0/0" })
 
