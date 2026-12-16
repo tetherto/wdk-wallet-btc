@@ -630,3 +630,49 @@ describe.each([
     expect(act).toThrow('Previous output script mismatch')
   })
 })
+
+describe.each([
+  ['p2wpkh', FROM],
+  ['p2pkh', ADDRESSES.p2pkh]
+])('buildPsbt %s sighash type', (scriptType, address) => {
+  const script = btcAddress.toOutputScript(address, network)
+
+  function build (sighashType) {
+    const prevTxs = {}
+    const inputs = [0, 1].map((index) => {
+      const { txid, hex } = createPrevTx({ script, value: 100_000n, index })
+
+      prevTxs[txid] = hex
+
+      return { outpoint: { txid, vout: 0 }, value: 100_000n, height: 100, script, address, scriptType }
+    })
+    const plan = {
+      inputs,
+      outputs: [{ address: TO, value: 199_000n }],
+      fee: 1_000n,
+      feeRate: 1,
+      vsize: 200
+    }
+
+    return buildPsbt({ plan, network, prevTxs, sighashType })
+  }
+
+  test('should set SIGHASH_ALL on every input by default', () => {
+    const { inputs } = build().data
+
+    expect(inputs).toHaveLength(2)
+
+    for (const input of inputs) {
+      expect(input.sighashType).toBe(Transaction.SIGHASH_ALL)
+    }
+  })
+
+  test('should set the given sighash type on every input', () => {
+    const sighashType = Transaction.SIGHASH_NONE | Transaction.SIGHASH_ANYONECANPAY
+    const { inputs } = build(sighashType).data
+
+    for (const input of inputs) {
+      expect(input.sighashType).toBe(sighashType)
+    }
+  })
+})

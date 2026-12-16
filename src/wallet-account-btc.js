@@ -543,7 +543,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
     const prevTxs = await this._getTxs(plan.inputs.map(({ outpoint: { txid } }) => txid))
 
     const keyOrigins = await this._getKeyOrigins()
-    const psbt = buildPsbt({ plan, network: this._network, prevTxs, keyOrigins })
+    const psbt = buildPsbt({ plan, network: this._network, prevTxs, keyOrigins, sighashType: Transaction.SIGHASH_ALL })
 
     // The signer gets a copy, never this PSBT, and only its signatures are merged back (BIP-174 Combiner):
     // combine rejects a PSBT with a different unsigned transaction
