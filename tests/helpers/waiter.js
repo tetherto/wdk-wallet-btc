@@ -20,6 +20,10 @@ export default class Waiter {
 
   }
 
+  close () {
+    this._subscriber.close()
+  }
+
   async waitUntilBitcoinCoreIsStarted () {
     await this._waitUntilCondition(() => {
       try {
