@@ -5,6 +5,7 @@ import { Psbt, networks, payments, Transaction, address as btcAddress } from 'bi
 import { DisposalError, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
 
 import PrivateKeySignerBtc from '../../src/signers/private-key-signer-btc.js'
+import { NoInputsSignedError } from '../../src/signers/errors.js'
 
 const VALID_PRIVATE_KEY = '15e083525dac99a2a9bba8f14a6eed9704a77c5994b1a9b4d7271ebd353b7966'
 const EXPECTED_PUBLIC_KEY = '02f8044c82d6b9dfcfc3e6f3424cb11cc747bb34766bcbef72d2f52f6c4e8e07aa'
@@ -249,7 +250,7 @@ describe('PrivateKeySignerBtc', () => {
       psbt.addInput({ hash: '33'.repeat(32), index: 0, witnessUtxo: { script: foreignScript, value: BigInt(50000) } })
       psbt.addOutput({ address: PSBT_FOREIGN_ADDRESS, value: BigInt(40000) })
 
-      await expect(signer.signPsbt(psbt)).rejects.toThrow('No inputs were signed')
+      await expect(signer.signPsbt(psbt)).rejects.toThrow(NoInputsSignedError)
 
       signer.dispose()
     })

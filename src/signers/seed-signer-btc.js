@@ -33,6 +33,7 @@ import {
 /** @typedef {import('./signer-btc.js').ISignerBtc} ISignerBtc */
 /** @typedef {import('./signer-btc.js').BtcSignerConfig} BtcSignerConfig */
 /** @typedef {import('../primitives/index.js').ScriptType} ScriptType */
+/** @typedef {import('./errors.js').NoInputsSignedError} NoInputsSignedError */
 /** @typedef {import('@tetherto/wdk-wallet').KeyPair} KeyPair */
 /** @typedef {import('bip32').BIP32Interface} BIP32Interface */
 /** @typedef {import('bitcoinjs-lib').Network} Network */
@@ -312,7 +313,7 @@ export default class SeedSignerBtc {
    *
    * @param {Psbt | string} psbt - The PSBT instance or base64 string.
    * @returns {Promise<string>} The (partially) signed PSBT in base64 format.
-   * @throws {Error} If the signer cannot sign any input of the PSBT.
+   * @throws {NoInputsSignedError} If the signer signs none of the PSBT's inputs.
    * @throws {DisposalError} If the signer has been disposed.
    */
   async signPsbt (psbt) {
