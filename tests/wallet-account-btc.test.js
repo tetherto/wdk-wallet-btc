@@ -13,7 +13,7 @@ import { createPrevTx, sweepFee, waitUntil } from './helpers/utils.js'
 import { ECPair } from '../src/crypto-engine.js'
 import { WalletAccountBtc, WalletAccountReadOnlyBtc } from '../index.js'
 import SeedSignerBtc from '../src/signers/index.js'
-import { AssertionError, DisposalError, InvalidSignerError, MaximumFeeExceededError, TransactionError, TransactionErrorReason, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
+import { AssertionError, DisposalError, InvalidSignerError, MaximumFeeExceededError, ProviderError, ProviderErrorReason, TransactionError, TransactionErrorReason, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
 
 const SEED_PHRASE = 'cook voyage document eight skate token alien guide drink uncle term abuse'
 
@@ -1548,6 +1548,85 @@ describe('WalletAccountBtc sendTransaction polling', () => {
     expect(client.listUnspent).toHaveBeenCalled()
     expect(Transaction.fromHex(client.broadcast.mock.calls[0][0]).getId()).toBe(hash)
     expect(fee).toBeGreaterThan(0n)
+
+    account.dispose()
+  })
+})
+
+describe('WalletAccountBtc getTransfers provider failures', () => {
+  const ownScript = btcAddress.toOutputScript(ACCOUNTS.p2wpkh.address, networks.regtest)
+
+  const fundingTx = new Transaction()
+  fundingTx.addInput(Buffer.alloc(32, 1), 0)
+  fundingTx.addOutput(ownScript, 50_000n)
+
+  const createAccount = (client) => new WalletAccountBtc(SEED_PHRASE, "0'/0/0", {
+    network: 'regtest',
+    type: 'p2wpkh',
+    client: {
+      connect: async () => {},
+      getHistory: async () => [{ tx_hash: fundingTx.getId(), height: 1 }],
+      ...client
+    }
+  })
+
+  test('should throw a provider error if the history cannot be fetched', async () => {
+    const cause = new Error('Connection dropped')
+    const account = createAccount({ getHistory: async () => { throw cause } })
+
+    const promise = account.getTransfers()
+
+    await expect(promise).rejects.toThrow(ProviderError)
+    await expect(promise).rejects.toMatchObject({ cause })
+
+    account.dispose()
+  })
+
+  test('should throw a provider error if a transaction cannot be fetched', async () => {
+    const cause = new Error('Connection dropped')
+    const account = createAccount({ getTransaction: async () => { throw cause } })
+
+    const promise = account.getTransfers()
+
+    await expect(promise).rejects.toThrow(ProviderError)
+    await expect(promise).rejects.toMatchObject({ cause })
+
+    account.dispose()
+  })
+
+  test('should throw a provider error if a previous transaction cannot be fetched', async () => {
+    const account = createAccount({
+      getTransaction: async (txid) => {
+        if (txid === fundingTx.getId()) return fundingTx.toHex()
+        throw new Error('Connection dropped')
+      }
+    })
+
+    await expect(account.getTransfers()).rejects.toThrow(ProviderError)
+
+    account.dispose()
+  })
+
+  test('should rethrow provider errors from the client as they are', async () => {
+    const error = new ProviderError('Timed out', { reason: ProviderErrorReason.REQUEST_TIMEOUT })
+    const account = createAccount({ getTransaction: async () => { throw error } })
+
+    await expect(account.getTransfers()).rejects.toBe(error)
+
+    account.dispose()
+  })
+
+  test('should throw an assertion error, not a provider error, if the provider returns a different transaction', async () => {
+    const otherTx = new Transaction()
+    otherTx.addInput(Buffer.alloc(32, 2), 0)
+    otherTx.addOutput(ownScript, 1_000n)
+
+    const account = createAccount({ getTransaction: async () => otherTx.toHex() })
+
+    const promise = account.getTransfers()
+
+    await expect(promise).rejects.toThrow(AssertionError)
+    await expect(promise).rejects.toThrow('Transaction id mismatch')
 
     account.dispose()
   })
