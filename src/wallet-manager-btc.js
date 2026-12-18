@@ -237,6 +237,8 @@ export default class WalletManagerBtc extends WalletManager {
    * string stays in memory until it is garbage collected).
    */
   dispose () {
+    if (this.disposed) return
+
     for (const [i, isExternal] of this._isExternalClient.entries()) {
       if (!isExternal) {
         this._clientList[i].close()
