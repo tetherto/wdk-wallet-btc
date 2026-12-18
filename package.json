@@ -44,7 +44,8 @@
     "lru-cache": "11.5.1",
     "p-limit": "7.3.0",
     "sodium-universal": "5.0.1",
-    "uint8array-tools": "0.0.9"
+    "uint8array-tools": "0.0.9",
+    "ws": "8.23.3"
   },
   "devDependencies": {
     "cross-env": "7.0.3",
