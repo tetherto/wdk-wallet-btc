@@ -1,18 +1,8 @@
 /**
- * Returns the relative BIP derivation path prefix (purpose'/coin_type') for the given signer
- * configuration.
- *
- * @internal
- * @param {BtcSignerConfig} [config] - The signer configuration.
- * @returns {string} The derivation path prefix (e.g. "84'/0'").
- * @throws {ValueError} If the given network is not supported.
- */
-export function getBtcDerivationPathPrefix(config?: BtcSignerConfig): string;
-/**
  * Signer implementation that derives keys from a BIP-39 seed using an HD path.
  *
- * The path is not required to match the configured BIP purpose; the configuration governs
- * address encoding only.
+ * A purpose or coin type that names a known script type or network must match the configured type and network.
+ * Anything else in the path is not checked.
  *
  * @implements {ISignerBtc}
  */
@@ -35,7 +25,7 @@ export default class SeedSignerBtc implements ISignerBtc {
      * @param {string | Uint8Array} seed - BIP-39 mnemonic or seed bytes.
      * @param {string} [path] - A BIP-32 path (default: the coin-type node for the configured address type and network, e.g. "m/84'/0'"). A signer at the default path derives the standard accounts below it, so it works as a wallet manager's default signer and `derive("0'/0/0")` yields the first account.
      * @param {BtcSignerConfig} [config] - The signer configuration.
-     * @throws {ValueError} If the given seed phrase is invalid.
+     * @throws {ValueError} If the given seed phrase is invalid, the path is invalid or not absolute, the network or type is not supported, or the path's purpose or coin type disagrees with the type or network.
      */
     constructor(seed: string | Uint8Array, path?: string, config?: BtcSignerConfig);
     /** @private */
@@ -124,6 +114,7 @@ export default class SeedSignerBtc implements ISignerBtc {
      * Returns the extended public key of the signer's node (xpub on mainnet, tpub on testnet and regtest).
      *
      * @returns {Promise<string>} The extended public key in base58 format.
+     * @throws {DisposalError} If the signer has been disposed.
      */
     getExtendedPublicKey(): Promise<string>;
     /**

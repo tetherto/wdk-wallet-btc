@@ -14,15 +14,16 @@
 'use strict'
 
 import { address as btcAddress, Psbt, Transaction } from 'bitcoinjs-lib'
-import pLimit from 'p-limit'
 import { LRUCache } from 'lru-cache'
-import { AssertionError, DisposalError, MaximumFeeExceededError, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
+import { AssertionError, DisposalError, InvalidSignerError, MaximumFeeExceededError, UnsupportedOperationError } from '@tetherto/wdk-wallet'
 
 import PrivateKeySignerBtc from './signers/private-key-signer-btc.js'
-import SeedSignerBtc, { getBtcDerivationPathPrefix } from './signers/seed-signer-btc.js'
-import { getSignerTypeForBip } from './signers/utils.js'
+import { assertNoBipOption, getBtcDerivationPathPrefix } from './primitives/index.js'
+import SeedSignerBtc from './signers/seed-signer-btc.js'
 import WalletAccountReadOnlyBtc from './wallet-account-read-only-btc.js'
-import { compare, fromHex, toHex } from 'uint8array-tools'
+import { compare, toHex } from 'uint8array-tools'
+import { BIP32, ecc } from './crypto-engine.js'
+import { buildPsbt, getSignedTransactionFee, planSpend } from './primitives/psbt.js'
 
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccount} IWalletAccount */
 
@@ -36,9 +37,9 @@ import { compare, fromHex, toHex } from 'uint8array-tools'
 
 /** @typedef {import('./primitives/index.js').Utxo} Utxo */
 /** @typedef {import('./primitives/index.js').SpendPlan} SpendPlan */
+/** @typedef {import('./primitives/index.js').KeyOrigin} KeyOrigin */
 
 /** @typedef {import('./signers/signer-btc.js').ISignerBtc} ISignerBtc */
-/** @typedef {import('./signers/signer-btc.js').BtcSignerConfig} BtcSignerConfig */
 
 /**
  * @typedef {Object} SignerOptions
@@ -57,7 +58,6 @@ import { compare, fromHex, toHex } from 'uint8array-tools'
  * @property {string} [recipient] - The receiving address for outgoing transfers.
  */
 
-const MAX_CONCURRENT_REQUESTS = 8
 const MAX_CACHE_ENTRIES = 1000
 const REQUEST_BATCH_SIZE = 64
 const POLLING_INTERVAL = 300
@@ -75,17 +75,17 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    * @param {string | Uint8Array} seed - A [BIP-39](https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki) mnemonic seed phrase, or a raw BIP-32 master seed (16-64 bytes).
    * @param {string} path - The derivation path suffix (e.g. "0'/0/0").
    * @param {BtcWalletConfig} [config] - The configuration object.
-   * @throws {ValueError} If the given seed phrase is invalid, or the configured bip is not supported.
+   * @throws {ValueError} If the given seed phrase is invalid, or the path, network or type is invalid, or the removed `bip` option is given.
    */
 
   /**
    * Creates a new bitcoin wallet account from a BIP-39 seed, deriving the account's key at the
-   * first account ("0'/0/0") of the configured network and bip.
+   * first account ("0'/0/0") of the configured network and type.
    *
    * @overload
    * @param {string | Uint8Array} seed - A [BIP-39](https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki) mnemonic seed phrase, or a raw BIP-32 master seed (16-64 bytes).
    * @param {BtcWalletConfig} [config] - The configuration object.
-   * @throws {ValueError} If the given seed phrase is invalid, or the configured bip is not supported.
+   * @throws {ValueError} If the given seed phrase is invalid, or the network or type is invalid, or the removed `bip` option is given.
    */
 
   /**
@@ -93,7 +93,8 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    *
    * @overload
    * @param {ISignerBtc} signer - The signer.
-   * @param {Omit<BtcWalletConfig, 'network' | 'bip'> & SignerOptions} [config] - The configuration object. The network and address type are taken from the signer.
+   * @param {Omit<BtcWalletConfig, 'network' | 'type'> & SignerOptions} [config] - The configuration object. The network and address type are taken from the signer.
+   * @throws {ValueError} If the removed `bip` option is given.
    */
 
   constructor (seedOrSigner, pathOrConfig = {}, config = {}) {
@@ -103,13 +104,14 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
     if (isSeed) {
       const hasPath = typeof pathOrConfig === 'string'
       const path = hasPath ? pathOrConfig : DEFAULT_ACCOUNT_PATH
-      const { network, bip, ...accountConfig } = hasPath ? config : pathOrConfig
-      const type = getSignerTypeForBip(bip)
+      assertNoBipOption(hasPath ? config : pathOrConfig)
+      const { network, type, ...accountConfig } = hasPath ? config : pathOrConfig
       signer = new SeedSignerBtc(seedOrSigner, `m/${getBtcDerivationPathPrefix({ network, type })}/${path}`, { network, type })
       configuration = accountConfig
     } else {
+      const { network, type, ...accountConfig } = pathOrConfig
       signer = seedOrSigner
-      configuration = pathOrConfig
+      configuration = accountConfig
     }
 
     super(signer.address, { ...configuration, network: signer.network })
@@ -122,7 +124,10 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
      */
     this._shouldWipeSignerOnDisposal = isSeed || Boolean(configuration.shouldWipeSignerOnDisposal)
 
-    /** @private */
+    /**
+     * @private
+     * @type {ISignerBtc}
+     */
     this._signer = signer
   }
 
@@ -162,11 +167,12 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    * Creates a new bitcoin wallet account from a raw private key.
    *
    * @param {string | Uint8Array} privateKey - The raw private key (hex string or 32 bytes).
-   * @param {Omit<BtcWalletConfig, 'bip'> & Pick<BtcSignerConfig, 'type'>} [config] - The wallet configuration options.
+   * @param {BtcWalletConfig} [config] - The wallet configuration options.
    * @returns {WalletAccountBtc} The wallet account.
-   * @throws {ValueError} If the private key is not 32 bytes.
+   * @throws {ValueError} If the private key is not 32 bytes, or the removed `bip` option is given.
    */
   static fromPrivateKey (privateKey, config = {}) {
+    assertNoBipOption(config)
     const { network, type, ...accountConfig } = config
     const signer = new PrivateKeySignerBtc(privateKey, { network, type })
     return new WalletAccountBtc(signer, { ...accountConfig, shouldWipeSignerOnDisposal: true })
@@ -191,7 +197,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    * @param {BtcTransaction} tx - The transaction to sign.
    * @returns {Promise<string>} The signed raw transaction as a hex string.
    * @throws {MaximumFeeExceededError} If the transaction's cost exceeds the maximum transaction fee option.
-   * @throws {ValueError} If the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
+   * @throws {ValueError} If the amount doesn't clear the dust limit.
    * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
    * @throws {DisposalError} If the account, or the externally supplied signer it uses, has been disposed.
    */
@@ -212,7 +218,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    *
    * @param {BtcTransaction | string} tx - The transaction, or a signed raw transaction as a hex string.
    * @returns {Promise<Omit<TransactionResult, 'hash'>>} The transaction's quotes.
-   * @throws {ValueError} If the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
+   * @throws {ValueError} If the amount doesn't clear the dust limit.
    * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
    */
   async quoteSendTransaction (tx) {
@@ -235,7 +241,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    * @param {number} [timeoutMs] - Maximum milliseconds to poll for spent inputs to disappear from unspent outputs after broadcast.
    * @returns {Promise<TransactionResult>} The transaction's result.
    * @throws {MaximumFeeExceededError} If the transaction's cost exceeds the maximum transaction fee option.
-   * @throws {ValueError} If the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
+   * @throws {ValueError} If the amount doesn't clear the dust limit.
    * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
    * @throws {DisposalError} If the account, or the externally supplied signer it uses, has been disposed.
    */
@@ -326,20 +332,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
 
     const myScript = btcAddress.toOutputScript(address, network)
 
-    const txCache = new LRUCache({ max: MAX_CACHE_ENTRIES })
     const prevUtxoCache = new LRUCache({ max: MAX_CACHE_ENTRIES })
-    const limitConcurrency = pLimit(MAX_CONCURRENT_REQUESTS)
-
-    const fetchTransaction = async (txid) => {
-      const cached = txCache.get(txid)
-      if (cached) return cached
-      const hex = await limitConcurrency(() =>
-        this._client.getTransaction(txid)
-      )
-      const tx = Transaction.fromHex(hex)
-      txCache.set(txid, tx)
-      return tx
-    }
 
     const getPrevUtxo = async (input) => {
       const prevTxId = toHex(Uint8Array.from(input.hash).reverse())
@@ -348,7 +341,8 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
       if (cached !== undefined) return cached
       const isCoinbasePrevUtxo = prevTxId === '0'.repeat(64)
       if (isCoinbasePrevUtxo) { prevUtxoCache.set(prevKey, null); return null }
-      const prevTx = await fetchTransaction(prevTxId)
+      const prevHexes = await this._getTxs([prevTxId])
+      const prevTx = Transaction.fromHex(prevHexes[prevTxId])
       const prevTxUtxo = prevTx.outs[input.index] || null
       const prevUtxo = prevTxUtxo ? { script: prevTxUtxo.script, value: BigInt(prevTxUtxo.value) } : null
       prevUtxoCache.set(prevKey, prevUtxo)
@@ -358,7 +352,8 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
     const processHistoryItem = async (item) => {
       let tx
       try {
-        tx = await fetchTransaction(item.tx_hash)
+        const hexes = await this._getTxs([item.tx_hash])
+        tx = Transaction.fromHex(hexes[item.tx_hash])
       } catch (err) {
         console.warn('Failed to fetch transaction', item.tx_hash, err)
         return []
@@ -494,170 +489,111 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    * @returns {Promise<bigint>} The fee (in satoshis).
    */
   async _getSignedTransactionFee (transaction) {
-    let totalInput = 0n
+    const getPrevTxId = ({ hash }) => toHex(Uint8Array.from(hash).reverse())
 
-    for (const input of transaction.ins) {
-      const prevTxId = Buffer.from(input.hash).reverse().toString('hex')
-      const prevHex = await this._client.getTransaction(prevTxId)
-      const prevTx = Transaction.fromHex(prevHex)
+    const prevTxs = await this._getTxs(transaction.ins.map(getPrevTxId))
 
-      totalInput += BigInt(prevTx.outs[input.index].value)
-    }
-
-    let totalOutput = 0n
-
-    for (const output of transaction.outs) {
-      totalOutput += BigInt(output.value)
-    }
-
-    return totalInput - totalOutput
+    return getSignedTransactionFee(transaction, prevTxs)
   }
 
   /**
-   * Verifies each legacy (BIP-44/P2PKH) input's real previous output — fetched from the
-   * blockchain — matches what spend planning assumed, rather than trusting the client's
-   * `listUnspent` report as-is.
+   * Returns the key origins of the account's addresses, if the signer can provide them.
    *
    * @private
-   * @param {Utxo[]} utxos - The selected unspent outputs.
-   * @param {(txid: string) => Promise<string>} getPrevTxHex - Resolves a txid to its raw hex, cached.
-   * @throws {AssertionError} If a previous transaction's id, script, or value doesn't match what was reported.
+   * @returns {Promise<{ [address: string]: KeyOrigin }>} The key origins by address, empty if the signer has no master fingerprint or derivation path, or can't provide its extended public key.
    */
-  async _verifyLegacyUtxos (utxos, getPrevTxHex) {
-    const ownScript = btcAddress.toOutputScript(await this.getAddress(), this._network)
+  async _getKeyOrigins () {
+    const { masterFingerprint, path } = this._signer
 
-    for (const { outpoint: { txid, vout }, value } of utxos) {
-      const prevHex = await getPrevTxHex(txid)
-      const prevTx = Transaction.fromHex(prevHex)
-
-      if (prevTx.getId() !== txid) {
-        throw new AssertionError(`Previous transaction id mismatch for input ${txid}:${vout}.`)
-      }
-
-      const prevOut = prevTx.outs[vout]
-
-      if (!prevOut || compare(prevOut.script, ownScript) !== 0) {
-        throw new AssertionError(`Previous output script mismatch for input ${txid}:${vout}.`)
-      }
-
-      if (BigInt(prevOut.value) !== value) {
-        throw new AssertionError(`Previous output value mismatch for input ${txid}:${vout}.`)
-      }
+    if (!masterFingerprint || !path?.startsWith('m/')) {
+      return {}
     }
+
+    let xpub
+    try {
+      xpub = await this._signer.getExtendedPublicKey()
+    } catch (error) {
+      return {}
+    }
+
+    const { publicKey } = BIP32.fromBase58(xpub, this._network)
+
+    return { [await this.getAddress()]: { masterFingerprint, path, pubkey: publicKey } }
   }
 
   /**
+   * Plans, builds, signs and finalizes a send transaction.
+   *
    * @private
-   * @param {SpendPlan} plan - The spend plan.
+   * @param {BtcTransaction} tx - The transaction to build.
+   * @returns {Promise<{ tx: { txid: string, hex: string, fee: bigint, vsize: number }, plan: SpendPlan }>} The signed transaction and the spend plan it was built from.
+   * @throws {ValueError} If the amount doesn't clear the dust limit.
+   * @throws {AssertionError} If an input's previous transaction doesn't match what was reported, or the signed size exceeds the planned fee.
+   * @throws {InvalidSignerError} If the signer returns an invalid PSBT or a missing or invalid signature, or the signed PSBT can't be finalized or extracted.
+   * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
    */
-  async _getRawTransaction ({ inputs, outputs, fee, feeRate }) {
-    const recipient = outputs.find(({ isChange }) => !isChange)
-    const change = outputs.find(({ isChange }) => isChange)
-
-    const to = recipient.address
-    const value = recipient.value
-    const changeValue = change?.value ?? 0n
-
-    const legacyPrevTxCache = new Map()
-    const getPrevTxHex = async (txid) => {
-      if (legacyPrevTxCache.has(txid)) return legacyPrevTxCache.get(txid)
-      const hex = await this._client.getTransaction(txid)
-      legacyPrevTxCache.set(txid, hex)
-      return hex
-    }
-    if (this._signer.type === 'p2pkh') {
-      await this._verifyLegacyUtxos(inputs, getPrevTxHex)
-    }
-    const buildUnsignedPsbt = async (rcptVal, chgVal) => {
-      const psbt = new Psbt({ network: this._network })
-
-      for (const utxo of inputs) {
-        const baseInput = {
-          hash: utxo.outpoint.txid,
-          index: utxo.outpoint.vout
-        }
-
-        if (this._signer.type === 'p2pkh') {
-          const prevHex = await getPrevTxHex(utxo.outpoint.txid)
-          psbt.addInput({
-            ...baseInput,
-            nonWitnessUtxo: fromHex(prevHex)
-          })
-        } else {
-          psbt.addInput({
-            ...baseInput,
-            witnessUtxo: {
-              script: utxo.script,
-              value: utxo.value
-            }
-          })
-        }
-      }
-
-      psbt.addOutput({ address: to, value: rcptVal })
-      if (chgVal > 0n) psbt.addOutput({ address: change.address, value: chgVal })
-
-      return psbt
-    }
-
-    const signAndFinalize = async (psbt) => {
-      const signedBase64 = await this._signer.signPsbt(psbt)
-      const signed = Psbt.fromBase64(signedBase64)
-      signed.finalizeAllInputs()
-      return signed.extractTransaction()
-    }
-
-    let currentRecipientAmnt = value
-    let currentChange = changeValue
-
-    let unsigned = await buildUnsignedPsbt(currentRecipientAmnt, currentChange)
-    let tx = await signAndFinalize(unsigned)
-    let vsize = tx.virtualSize()
-    let requiredFee = BigInt(Math.ceil(vsize * feeRate))
-
-    if (requiredFee <= fee) {
-      return { txid: tx.getId(), hex: tx.toHex(), fee, vsize }
-    }
-
-    const dustLimit = await this._getDustLimit()
-
-    const delta = requiredFee - fee
-    fee = requiredFee
-    if (currentChange > 0n) {
-      let newChange = currentChange - delta
-      if (newChange <= dustLimit) newChange = 0n
-      currentChange = newChange
-      unsigned = await buildUnsignedPsbt(currentRecipientAmnt, currentChange)
-      tx = await signAndFinalize(unsigned)
-    } else {
-      const newRecipientAmnt = currentRecipientAmnt - delta
-      if (newRecipientAmnt <= dustLimit) {
-        throw new ValueError(`The amount after fees must be bigger than the dust limit (= ${dustLimit}).`)
-      }
-      currentRecipientAmnt = newRecipientAmnt
-      unsigned = await buildUnsignedPsbt(currentRecipientAmnt, currentChange)
-      tx = await signAndFinalize(unsigned)
-    }
-
-    vsize = tx.virtualSize()
-    requiredFee = BigInt(Math.ceil(vsize * feeRate))
-    if (requiredFee > fee) throw new AssertionError('Fee shortfall after output rebalance.')
-
-    return { txid: tx.getId(), hex: tx.toHex(), fee, vsize }
-  }
-
-  /** @private */
   async _buildSignedTransaction ({ to, value, feeRate, confirmationTarget = 1 }) {
     await this._ensureConnected()
     const address = await this.getAddress()
-    if (!feeRate) {
-      const feeEstimate = await this._client.estimateFee(confirmationTarget)
-      feeRate = Math.max(feeEstimate, 1)
-    }
-    const plan = await this._planSpend({
-      fromAddress: address, toAddress: to, amount: value, feeRate
+    feeRate = await this._resolveFeeRate(feeRate, confirmationTarget)
+
+    value = BigInt(value)
+    const chainUtxos = await this._client.listSpendable(address)
+    const plan = planSpend({
+      fromAddress: address,
+      targets: [{ address: to, value }],
+      feeRate,
+      network: this._network,
+      chainUtxos
     })
-    const tx = await this._getRawTransaction(plan)
+
+    const prevTxs = await this._getTxs(plan.inputs.map(({ outpoint: { txid } }) => txid))
+
+    const keyOrigins = await this._getKeyOrigins()
+    const psbt = buildPsbt({ plan, network: this._network, prevTxs, keyOrigins, sighashType: Transaction.SIGHASH_ALL })
+
+    // The signer gets a copy, never this PSBT, and only its signatures are merged back (BIP-174 Combiner):
+    // combine rejects a PSBT with a different unsigned transaction
+    const signedBase64 = await this._signer.signPsbt(psbt.toBase64())
+
+    try {
+      psbt.combine(Psbt.fromBase64(signedBase64))
+    } catch (error) {
+      throw new InvalidSignerError('The signer returned an invalid PSBT.', { cause: error })
+    }
+
+    let signaturesValid
+
+    try {
+      signaturesValid = psbt.validateSignaturesOfAllInputs((pubkey, hash, signature) => ecc.verify(hash, pubkey, signature))
+    } catch (error) {
+      throw new InvalidSignerError('The signer returned a missing or invalid signature.', { cause: error })
+    }
+
+    if (!signaturesValid) {
+      throw new InvalidSignerError('The signer returned a missing or invalid signature.')
+    }
+
+    try {
+      psbt.finalizeAllInputs()
+    } catch (error) {
+      throw new InvalidSignerError('The signer did not sign every input.', { cause: error })
+    }
+
+    let signedRawTx
+
+    try {
+      signedRawTx = psbt.extractTransaction()
+    } catch (error) {
+      throw new InvalidSignerError('The signed PSBT could not be extracted.', { cause: error })
+    }
+
+    if (BigInt(Math.ceil(signedRawTx.virtualSize() * plan.feeRate)) > plan.fee) {
+      throw new AssertionError('Fee shortfall after signing.')
+    }
+
+    const tx = { txid: signedRawTx.getId(), hex: signedRawTx.toHex(), fee: plan.fee, vsize: signedRawTx.virtualSize() }
+
     return { tx, plan }
   }
 }

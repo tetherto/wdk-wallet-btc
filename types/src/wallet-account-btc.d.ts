@@ -4,11 +4,11 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc implement
      * Creates a new bitcoin wallet account from a raw private key.
      *
      * @param {string | Uint8Array} privateKey - The raw private key (hex string or 32 bytes).
-     * @param {Omit<BtcWalletConfig, 'bip'> & Pick<BtcSignerConfig, 'type'>} [config] - The wallet configuration options.
+     * @param {BtcWalletConfig} [config] - The wallet configuration options.
      * @returns {WalletAccountBtc} The wallet account.
-     * @throws {ValueError} If the private key is not 32 bytes.
+     * @throws {ValueError} If the private key is not 32 bytes, or the removed `bip` option is given.
      */
-    static fromPrivateKey(privateKey: string | Uint8Array, config?: Omit<BtcWalletConfig, "bip"> & Pick<BtcSignerConfig, "type">): WalletAccountBtc;
+    static fromPrivateKey(privateKey: string | Uint8Array, config?: BtcWalletConfig): WalletAccountBtc;
     /**
      * Creates a new bitcoin wallet account from a BIP-39 seed, deriving the account's key at the
      * given derivation path.
@@ -16,25 +16,26 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc implement
      * @param {string | Uint8Array} seed - A [BIP-39](https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki) mnemonic seed phrase, or a raw BIP-32 master seed (16-64 bytes).
      * @param {string} path - The derivation path suffix (e.g. "0'/0/0").
      * @param {BtcWalletConfig} [config] - The configuration object.
-     * @throws {ValueError} If the given seed phrase is invalid, or the configured bip is not supported.
+     * @throws {ValueError} If the given seed phrase is invalid, or the path, network or type is invalid, or the removed `bip` option is given.
      */
     constructor(seed: string | Uint8Array, path: string, config?: BtcWalletConfig);
     /**
      * Creates a new bitcoin wallet account from a BIP-39 seed, deriving the account's key at the
-     * first account ("0'/0/0") of the configured network and bip.
+     * first account ("0'/0/0") of the configured network and type.
      *
      * @param {string | Uint8Array} seed - A [BIP-39](https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki) mnemonic seed phrase, or a raw BIP-32 master seed (16-64 bytes).
      * @param {BtcWalletConfig} [config] - The configuration object.
-     * @throws {ValueError} If the given seed phrase is invalid, or the configured bip is not supported.
+     * @throws {ValueError} If the given seed phrase is invalid, or the network or type is invalid, or the removed `bip` option is given.
      */
     constructor(seed: string | Uint8Array, config?: BtcWalletConfig);
     /**
      * Creates a new bitcoin wallet account using a signer.
      *
      * @param {ISignerBtc} signer - The signer.
-     * @param {Omit<BtcWalletConfig, 'network' | 'bip'> & SignerOptions} [config] - The configuration object. The network and address type are taken from the signer.
+     * @param {Omit<BtcWalletConfig, 'network' | 'type'> & SignerOptions} [config] - The configuration object. The network and address type are taken from the signer.
+     * @throws {ValueError} If the removed `bip` option is given.
      */
-    constructor(signer: ISignerBtc, config?: Omit<BtcWalletConfig, "network" | "bip"> & SignerOptions);
+    constructor(signer: ISignerBtc, config?: Omit<BtcWalletConfig, "network" | "type"> & SignerOptions);
     /**
      * If true, disposes the signer on calls to the 'dispose' method.
      *
@@ -81,7 +82,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc implement
      * @param {BtcTransaction} tx - The transaction to sign.
      * @returns {Promise<string>} The signed raw transaction as a hex string.
      * @throws {MaximumFeeExceededError} If the transaction's cost exceeds the maximum transaction fee option.
-     * @throws {ValueError} If the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
+     * @throws {ValueError} If the amount doesn't clear the dust limit.
      * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
      * @throws {DisposalError} If the account, or the externally supplied signer it uses, has been disposed.
      */
@@ -91,7 +92,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc implement
      *
      * @param {BtcTransaction | string} tx - The transaction, or a signed raw transaction as a hex string.
      * @returns {Promise<Omit<TransactionResult, 'hash'>>} The transaction's quotes.
-     * @throws {ValueError} If the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
+     * @throws {ValueError} If the amount doesn't clear the dust limit.
      * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
      */
     quoteSendTransaction(tx: BtcTransaction | string): Promise<Omit<TransactionResult, "hash">>;
@@ -102,7 +103,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc implement
      * @param {number} [timeoutMs] - Maximum milliseconds to poll for spent inputs to disappear from unspent outputs after broadcast.
      * @returns {Promise<TransactionResult>} The transaction's result.
      * @throws {MaximumFeeExceededError} If the transaction's cost exceeds the maximum transaction fee option.
-     * @throws {ValueError} If the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
+     * @throws {ValueError} If the amount doesn't clear the dust limit.
      * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
      * @throws {DisposalError} If the account, or the externally supplied signer it uses, has been disposed.
      */
@@ -162,22 +163,23 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc implement
      */
     private _getSignedTransactionFee;
     /**
-     * Verifies each legacy (BIP-44/P2PKH) input's real previous output — fetched from the
-     * blockchain — matches what spend planning assumed, rather than trusting the client's
-     * `listUnspent` report as-is.
+     * Returns the key origins of the account's addresses, if the signer can provide them.
      *
      * @private
-     * @param {Utxo[]} utxos - The selected unspent outputs.
-     * @param {(txid: string) => Promise<string>} getPrevTxHex - Resolves a txid to its raw hex, cached.
-     * @throws {AssertionError} If a previous transaction's id, script, or value doesn't match what was reported.
+     * @returns {Promise<{ [address: string]: KeyOrigin }>} The key origins by address, empty if the signer has no master fingerprint or derivation path, or can't provide its extended public key.
      */
-    private _verifyLegacyUtxos;
+    private _getKeyOrigins;
     /**
+     * Plans, builds, signs and finalizes a send transaction.
+     *
      * @private
-     * @param {SpendPlan} plan - The spend plan.
+     * @param {BtcTransaction} tx - The transaction to build.
+     * @returns {Promise<{ tx: { txid: string, hex: string, fee: bigint, vsize: number }, plan: SpendPlan }>} The signed transaction and the spend plan it was built from.
+     * @throws {ValueError} If the amount doesn't clear the dust limit.
+     * @throws {AssertionError} If an input's previous transaction doesn't match what was reported, or the signed size exceeds the planned fee.
+     * @throws {InvalidSignerError} If the signer returns an invalid PSBT or a missing or invalid signature, or the signed PSBT can't be finalized or extracted.
+     * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
      */
-    private _getRawTransaction;
-    /** @private */
     private _buildSignedTransaction;
 }
 export type IWalletAccount<TSignedTransaction> = import("@tetherto/wdk-wallet").IWalletAccount<TSignedTransaction>;
@@ -189,6 +191,7 @@ export type BtcTransaction = import("./wallet-account-read-only-btc.js").BtcTran
 export type BtcWalletConfig = import("./wallet-account-read-only-btc.js").BtcWalletConfig;
 export type Utxo = import("./primitives/index.js").Utxo;
 export type SpendPlan = import("./primitives/index.js").SpendPlan;
+export type KeyOrigin = import("./primitives/index.js").KeyOrigin;
 export type ISignerBtc = import("./signers/signer-btc.js").ISignerBtc;
 export type BtcSignerConfig = import("./signers/signer-btc.js").BtcSignerConfig;
 export type SignerOptions = {

@@ -1,16 +1,19 @@
-import { afterAll, beforeAll, describe, expect, jest, test } from '@jest/globals'
+import { afterAll, afterEach, beforeAll, describe, expect, jest, test } from '@jest/globals'
 
 import { mnemonicToSeedSync } from 'bip39'
+import { fromHex } from 'uint8array-tools'
 
-import { address as btcAddress, networks, payments, Transaction } from 'bitcoinjs-lib'
+import { address as btcAddress, networks, payments, Psbt, Transaction } from 'bitcoinjs-lib'
 
 import { HOST, PORT, ELECTRUM_PORT, ZMQ_PORT, DATA_DIR } from './config.js'
 
 import { BitcoinCli, Waiter } from './helpers/index.js'
+import { createPrevTx, sweepFee, waitUntil } from './helpers/utils.js'
 
+import { ECPair } from '../src/crypto-engine.js'
 import { WalletAccountBtc, WalletAccountReadOnlyBtc } from '../index.js'
 import SeedSignerBtc from '../src/signers/index.js'
-import { AssertionError, DisposalError, MaximumFeeExceededError, TransactionError, TransactionErrorReason, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
+import { AssertionError, DisposalError, InvalidSignerError, MaximumFeeExceededError, TransactionError, TransactionErrorReason, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
 
 const SEED_PHRASE = 'cook voyage document eight skate token alien guide drink uncle term abuse'
 
@@ -19,7 +22,7 @@ const INVALID_SEED_PHRASE = 'invalid seed phrase'
 const SEED = mnemonicToSeedSync(SEED_PHRASE)
 
 const ACCOUNTS = {
-  44: {
+  p2pkh: {
     path: "m/44'/1'/0'/0/0",
     address: 'mjsVx6s5oH9VqwmhfjCyVo6t7APRGY6T8o',
     keyPair: {
@@ -27,7 +30,7 @@ const ACCOUNTS = {
       publicKey: '02f8044c82d6b9dfcfc3e6f3424cb11cc747bb34766bcbef72d2f52f6c4e8e07aa'
     }
   },
-  84: {
+  p2wpkh: {
     path: "m/84'/1'/0'/0/0",
     address: 'bcrt1q8dqnpagwt9rtl7k38nuaa2ahf690avzkm74nhn',
     keyPair: {
@@ -40,20 +43,28 @@ const ACCOUNTS = {
 const MESSAGE = 'Dummy message to sign.'
 
 const SIGNATURES = {
-  44: 'H4RwJWJzRmVkgQDqmTgX0qCbSONLQjvjfXH7ZdKZs5S3BWbpfjqbGdIJQXy/+ppW4Lvaw0wZ/UaDOLhMw5TIDuk=',
-  84: 'KAVgsxrQT5V4Mhfnk6taeCN1/j8p/sa8S9iNsbsgRb8zbfNOOPXV1w3dQQV0IjboJrlxYuDJnHw5a/E6vRJ+0Ek='
+  p2pkh: 'H4RwJWJzRmVkgQDqmTgX0qCbSONLQjvjfXH7ZdKZs5S3BWbpfjqbGdIJQXy/+ppW4Lvaw0wZ/UaDOLhMw5TIDuk=',
+  p2wpkh: 'KAVgsxrQT5V4Mhfnk6taeCN1/j8p/sa8S9iNsbsgRb8zbfNOOPXV1w3dQQV0IjboJrlxYuDJnHw5a/E6vRJ+0Ek='
 }
 
 export const FEES = {
-  44: 223n,
-  84: 141n
+  p2pkh: 223n,
+  p2wpkh: 141n
 }
 
-describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
-  const SIGNER_CONFIG = { network: 'regtest', type: bip === 44 ? 'p2pkh' : 'p2wpkh' }
+const DUST_LIMITS = {
+  p2pkh: 546n,
+  p2wpkh: 297n
+}
+
+const BECH32_DUST_LIMIT = 297
+
+describe.each(['p2pkh', 'p2wpkh'])('WalletAccountBtc (%s)', (type) => {
+  const SIGNER_CONFIG = { network: 'regtest', type }
   const CLIENT_CONFIG = { client: { type: 'electrum', clientConfig: { host: HOST, port: ELECTRUM_PORT } } }
-  const CONFIG = { network: 'regtest', bip, ...CLIENT_CONFIG }
-  const DERIVATION_PATH_PREFIX = `m/${bip}'/1'`
+  const CONFIG = { network: 'regtest', type, ...CLIENT_CONFIG }
+  const PURPOSE = type === 'p2pkh' ? 44 : 84
+  const DERIVATION_PATH_PREFIX = `m/${PURPOSE}'/1'`
 
   const bitcoin = new BitcoinCli({
     host: HOST,
@@ -76,7 +87,7 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
     account = new WalletAccountBtc(signer, CLIENT_CONFIG)
     recipient = bitcoin.getNewAddress()
 
-    bitcoin.sendToAddress(ACCOUNTS[bip].address, 0.01)
+    bitcoin.sendToAddress(ACCOUNTS[type].address, 0.01)
 
     await waiter.mine()
   })
@@ -90,12 +101,12 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
       const signer = new SeedSignerBtc(SEED_PHRASE, `${DERIVATION_PATH_PREFIX}/0'/0/0`, SIGNER_CONFIG)
       const account = new WalletAccountBtc(signer, CLIENT_CONFIG)
 
-      expect(account.path).toBe(ACCOUNTS[bip].path)
+      expect(account.path).toBe(ACCOUNTS[type].path)
 
       expect({
         privateKey: Buffer.from(account.keyPair.privateKey).toString('hex'),
         publicKey: Buffer.from(account.keyPair.publicKey).toString('hex')
-      }).toEqual(ACCOUNTS[bip].keyPair)
+      }).toEqual(ACCOUNTS[type].keyPair)
 
       account.dispose()
     })
@@ -104,9 +115,9 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
       const signer = new SeedSignerBtc(SEED, `${DERIVATION_PATH_PREFIX}/0'/0/0`, SIGNER_CONFIG)
       const account = new WalletAccountBtc(signer, CLIENT_CONFIG)
 
-      expect(account.path).toBe(ACCOUNTS[bip].path)
+      expect(account.path).toBe(ACCOUNTS[type].path)
 
-      expect(ACCOUNTS[bip].keyPair).toEqual({
+      expect(ACCOUNTS[type].keyPair).toEqual({
         privateKey: Buffer.from(account.keyPair.privateKey).toString('hex'),
         publicKey: Buffer.from(account.keyPair.publicKey).toString('hex')
       })
@@ -119,9 +130,9 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
     test('should successfully initialize an account for the given seed phrase and path', () => {
       const account = new WalletAccountBtc(SEED_PHRASE, "0'/0/0", CONFIG)
 
-      expect(account.path).toBe(ACCOUNTS[bip].path)
+      expect(account.path).toBe(ACCOUNTS[type].path)
 
-      expect(ACCOUNTS[bip].keyPair).toEqual({
+      expect(ACCOUNTS[type].keyPair).toEqual({
         privateKey: Buffer.from(account.keyPair.privateKey).toString('hex'),
         publicKey: Buffer.from(account.keyPair.publicKey).toString('hex')
       })
@@ -132,12 +143,12 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
     test('should successfully initialize an account for the given seed and path', () => {
       const account = new WalletAccountBtc(SEED, "0'/0/0", CONFIG)
 
-      expect(account.path).toBe(ACCOUNTS[bip].path)
+      expect(account.path).toBe(ACCOUNTS[type].path)
 
       expect({
         privateKey: Buffer.from(account.keyPair.privateKey).toString('hex'),
         publicKey: Buffer.from(account.keyPair.publicKey).toString('hex')
-      }).toEqual(ACCOUNTS[bip].keyPair)
+      }).toEqual(ACCOUNTS[type].keyPair)
 
       account.dispose()
     })
@@ -145,12 +156,12 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
     test('should derive the first account when no path is given', () => {
       const account = new WalletAccountBtc(SEED_PHRASE, CONFIG)
 
-      expect(account.path).toBe(ACCOUNTS[bip].path)
+      expect(account.path).toBe(ACCOUNTS[type].path)
 
       expect({
         privateKey: Buffer.from(account.keyPair.privateKey).toString('hex'),
         publicKey: Buffer.from(account.keyPair.publicKey).toString('hex')
-      }).toEqual(ACCOUNTS[bip].keyPair)
+      }).toEqual(ACCOUNTS[type].keyPair)
 
       account.dispose()
     })
@@ -158,12 +169,12 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
     test('should derive the first account from seed bytes when no path is given', () => {
       const account = new WalletAccountBtc(SEED, CONFIG)
 
-      expect(account.path).toBe(ACCOUNTS[bip].path)
+      expect(account.path).toBe(ACCOUNTS[type].path)
 
       expect({
         privateKey: Buffer.from(account.keyPair.privateKey).toString('hex'),
         publicKey: Buffer.from(account.keyPair.publicKey).toString('hex')
-      }).toEqual(ACCOUNTS[bip].keyPair)
+      }).toEqual(ACCOUNTS[type].keyPair)
 
       account.dispose()
     })
@@ -177,18 +188,11 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
 
     test('should throw if the path is invalid', () => {
       expect(() => new WalletAccountBtc(SEED_PHRASE, "a'/b/c", CONFIG))
-        .toThrow(`Invalid format: Expected /^(m\\/)?(\\d+'?\\/)*\\d+'?$/ but received "m/${bip}'/1'/a'/b/c"`)
-    })
-
-    test('should throw for unsupported bip specifications', () => {
-      expect(() => new WalletAccountBtc(SEED_PHRASE, "0'/0/0", { bip: 1 }))
-        .toThrow(ValueError)
-      expect(() => new WalletAccountBtc(SEED_PHRASE, "0'/0/0", { bip: 1 }))
-        .toThrow('Invalid bip specification. Supported bips: 44, 84.')
+        .toThrow(`The derivation path 'm/${PURPOSE}'/1'/a'/b/c' is invalid: 'a'' is not a valid segment.`)
     })
 
     test('should derive the same account as a manually derived signer', async () => {
-      const seededAccount = new WalletAccountBtc(SEED_PHRASE, "0'/0/0", { network: 'regtest', bip })
+      const seededAccount = new WalletAccountBtc(SEED_PHRASE, "0'/0/0", { network: 'regtest', type })
       const signer = await new SeedSignerBtc(SEED_PHRASE, DERIVATION_PATH_PREFIX, SIGNER_CONFIG).derive("0'/0/0")
       const signerAccount = new WalletAccountBtc(signer, {})
 
@@ -200,24 +204,23 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
 
     test('should successfully initialize an account with a signer (signer overload)', async () => {
       const mockSigner = {
-        address: ACCOUNTS[bip].address,
-        path: ACCOUNTS[bip].path,
+        address: ACCOUNTS[type].address,
+        path: ACCOUNTS[type].path,
         network: 'regtest',
-        bip,
         keyPair: {
-          privateKey: new Uint8Array(Buffer.from(ACCOUNTS[bip].keyPair.privateKey, 'hex')),
-          publicKey: new Uint8Array(Buffer.from(ACCOUNTS[bip].keyPair.publicKey, 'hex'))
+          privateKey: new Uint8Array(Buffer.from(ACCOUNTS[type].keyPair.privateKey, 'hex')),
+          publicKey: new Uint8Array(Buffer.from(ACCOUNTS[type].keyPair.publicKey, 'hex'))
         },
         isDerivable: false,
-        getAddress: async () => ACCOUNTS[bip].address,
+        getAddress: async () => ACCOUNTS[type].address,
         sign: async () => 'mocksignature',
         dispose: () => {}
       }
 
       const account = new WalletAccountBtc(mockSigner, CLIENT_CONFIG)
 
-      expect(await account.getAddress()).toBe(ACCOUNTS[bip].address)
-      expect(account.path).toBe(ACCOUNTS[bip].path)
+      expect(await account.getAddress()).toBe(ACCOUNTS[type].address)
+      expect(account.path).toBe(ACCOUNTS[type].path)
       expect(account.keyPair).toEqual(mockSigner.keyPair)
       expect(await account.sign('any message')).toBe('mocksignature')
 
@@ -229,7 +232,7 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
     test('should return the correct address', async () => {
       const result = await account.getAddress()
 
-      expect(result).toBe(ACCOUNTS[bip].address)
+      expect(result).toBe(ACCOUNTS[type].address)
     })
   })
 
@@ -237,7 +240,7 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
     test('should return the correct signature', async () => {
       const signature = await account.sign(MESSAGE)
 
-      expect(signature).toBe(SIGNATURES[bip])
+      expect(signature).toBe(SIGNATURES[type])
     })
   })
 
@@ -416,7 +419,7 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
       const amount = Math.round(transaction.details[0].amount * 1e8)
       expect(amount).toBe(TRANSACTION.value)
 
-      const expectedFee = FEES[bip] * BigInt(TRANSACTION.feeRate)
+      const expectedFee = FEES[type] * BigInt(TRANSACTION.feeRate)
       expect(fee).toBe(expectedFee)
     })
 
@@ -455,7 +458,7 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
       const nearMaxAmount = Math.max(1, Number(balance) - 2_000)
       const { fee: feeEstimate } = await account.quoteSendTransaction({ to: recipient, value: nearMaxAmount, feeRate: 1 })
 
-      const dustLimit = bip === 44 ? 546n : 294n
+      const dustLimit = type === 'p2pkh' ? 546n : 297n
       let spend = balance - feeEstimate - dustLimit + 1n
       if (spend < 1n) spend = 1n
 
@@ -471,6 +474,27 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
       expect(outputs).toContain(recipient)
       expect(outputs).not.toContain(address)
       expect(fee).toBe(balance - spend)
+
+      account.dispose()
+    })
+
+    test('should keep a change output equal to the sender dust limit', async () => {
+      const signer = new SeedSignerBtc(SEED_PHRASE, `${DERIVATION_PATH_PREFIX}/0'/0/7`, SIGNER_CONFIG)
+      const account = new WalletAccountBtc(signer, CLIENT_CONFIG)
+      const address = await account.getAddress()
+      bitcoin.sendToAddress(address, 0.001)
+      await waiter.mine()
+
+      const balance = await account.getBalance()
+      const value = balance - FEES[type] - DUST_LIMITS[type]
+
+      const { hash, fee } = await account.sendTransaction({ to: recipient, value, feeRate: 1 })
+      await waiter.mine()
+
+      const { vout } = bitcoin.getRawTransaction(hash)
+      const change = vout.find(({ scriptPubKey }) => scriptPubKey.address === address)
+      expect(Math.round(change.value * 1e8)).toBe(Number(DUST_LIMITS[type]))
+      expect(fee).toBe(FEES[type])
 
       account.dispose()
     })
@@ -521,19 +545,43 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
     })
 
     test('should throw if value is less than the dust limit', async () => {
-      const value = Math.floor((bip === 44 ? 546 : 294) / 2)
+      const value = Math.floor((type === 'p2pkh' ? 546 : 297) / 2)
 
       const promise = account.sendTransaction({ to: recipient, value, feeRate: 1 })
 
       await expect(promise).rejects.toThrow(ValueError)
-      await expect(promise).rejects.toThrow('The amount must be bigger than the dust limit')
+      await expect(promise).rejects.toThrow('The amount must be at least the dust limit')
+    })
+
+    test('should send an amount equal to the recipient dust limit', async () => {
+      const bech32Recipient = bitcoin.call('getnewaddress "" bech32', { rawResult: true })
+
+      const { hash } = await account.sendTransaction({
+        to: bech32Recipient,
+        value: BECH32_DUST_LIMIT,
+        feeRate: 1
+      })
+      await waiter.mine()
+
+      const { vout } = bitcoin.getRawTransaction(hash)
+      const output = vout.find(({ scriptPubKey }) => scriptPubKey.address === bech32Recipient)
+      expect(Math.round(output.value * 1e8)).toBe(BECH32_DUST_LIMIT)
+    })
+
+    test('should throw if the amount is one satoshi below the recipient dust limit', async () => {
+      const bech32Recipient = bitcoin.call('getnewaddress "" bech32', { rawResult: true })
+
+      const promise = account.sendTransaction({ to: bech32Recipient, value: BECH32_DUST_LIMIT - 1, feeRate: 1 })
+
+      await expect(promise).rejects.toThrow(ValueError)
+      await expect(promise).rejects.toThrow(`The amount must be at least the dust limit (= ${BECH32_DUST_LIMIT}).`)
     })
 
     test('should throw if the account balance does not cover the transaction costs', async () => {
       const promise = account.sendTransaction({ to: recipient, value: 1_000_000_000_000, feeRate: 1 })
 
       await expect(promise).rejects.toThrow(TransactionError)
-      await expect(promise).rejects.toThrow('Insufficient balance to send the transaction')
+      await expect(promise).rejects.toThrow('Insufficient funds to cover the amounts and the fee.')
       await expect(promise).rejects.toMatchObject({ reason: TransactionErrorReason.INSUFFICIENT_BALANCE })
     })
 
@@ -551,6 +599,98 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
     })
   })
 
+  describe('spendable UTXOs', () => {
+    const tmpAccounts = []
+
+    // Accounts are disposed after each test, so a failing test can't leave a client reconnecting
+    const createTmpAccount = (index) => {
+      const tmpAccount = new WalletAccountBtc(SEED_PHRASE, `0'/0/${index}`, CONFIG)
+      tmpAccounts.push(tmpAccount)
+
+      return tmpAccount
+    }
+
+    afterEach(() => {
+      tmpAccounts.splice(0).forEach(tmpAccount => tmpAccount.dispose())
+    })
+
+    const outpointsPaying = (txid, address) => bitcoin.call(`getrawtransaction ${txid} true`).vout
+      .filter(output => output.scriptPubKey.address === address)
+      .map(output => ({ outpoint: `${txid}:${output.n}`, value: BigInt(Math.round(output.value * 1e8)) }))
+
+    test('should exclude a confirmed UTXO spent in the mempool from the maximum spendable amount', async () => {
+      const tmpAccount = createTmpAccount(9_001)
+      const address = await tmpAccount.getAddress()
+
+      const funded = [
+        ...outpointsPaying(bitcoin.sendToAddress(address, '0.00300000'), address),
+        ...outpointsPaying(bitcoin.sendToAddress(address, '0.00200000'), address)
+      ]
+      await waiter.mine()
+
+      const { hash } = await tmpAccount.sendTransaction({ to: recipient, value: 100_000, feeRate: 1 }, 0)
+
+      const spent = new Set(bitcoin.call(`getrawtransaction ${hash} true`).vin.map(input => `${input.txid}:${input.vout}`))
+      const remaining = funded.filter(({ outpoint }) => !spent.has(outpoint))
+      await waitUntil(async () => !(await tmpAccount._client.listUnspent(address))
+        .some(({ outpoint }) => spent.has(`${outpoint.txid}:${outpoint.vout}`)))
+
+      const fee = sweepFee({ from: address, to: address, network: networks.regtest, inputCount: remaining.length })
+      const total = remaining.reduce((sum, { value }) => sum + value, 0n)
+
+      const result = await tmpAccount.getMaxSpendable({ feeRate: 1 })
+
+      expect(remaining).toHaveLength(1)
+      expect(result).toEqual({ amount: total - fee, fee, changeValue: 0n })
+    })
+
+    test('should not select unconfirmed funds when quoting or sending', async () => {
+      const tmpAccount = createTmpAccount(9_002)
+      const address = await tmpAccount.getAddress()
+      const TRANSACTION = { to: recipient, value: 10_000, feeRate: 1 }
+
+      bitcoin.sendToAddress(address, '0.00300000')
+      await waitUntil(async () => await tmpAccount.getBalance() === 300_000n)
+
+      const quote = tmpAccount.quoteSendTransaction(TRANSACTION)
+      const send = tmpAccount.sendTransaction(TRANSACTION)
+
+      for (const promise of [quote, send]) {
+        await expect(promise).rejects.toThrow(TransactionError)
+        await expect(promise).rejects.toMatchObject({ reason: TransactionErrorReason.INSUFFICIENT_BALANCE })
+      }
+
+      await waiter.mine()
+
+      const { fee } = await tmpAccount.quoteSendTransaction(TRANSACTION)
+
+      expect(fee).toBeGreaterThan(0n)
+    })
+
+    test('should not spend the change of a pending transaction until it confirms', async () => {
+      const tmpAccount = createTmpAccount(9_003)
+      const address = await tmpAccount.getAddress()
+      const TRANSACTION = { to: recipient, value: 100_000, feeRate: 1 }
+
+      bitcoin.sendToAddress(address, '0.00300000')
+      await waiter.mine()
+
+      await tmpAccount.sendTransaction(TRANSACTION)
+
+      // The change of the first transaction is unconfirmed, so there is nothing left to spend
+      const second = tmpAccount.sendTransaction(TRANSACTION)
+
+      await expect(second).rejects.toThrow(TransactionError)
+      await expect(second).rejects.toMatchObject({ reason: TransactionErrorReason.INSUFFICIENT_BALANCE })
+
+      await waiter.mine()
+
+      const { hash } = await tmpAccount.sendTransaction(TRANSACTION)
+
+      expect(hash).toMatch(/^[0-9a-f]{64}$/)
+    })
+  })
+
   describe('transfer', () => {
     test('should throw an unsupported operation error', async () => {
       const promise = account.transfer({})
@@ -560,13 +700,186 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
     })
   })
 
+  describe('key origins', () => {
+    const PATH = `${DERIVATION_PATH_PREFIX}/0'/0/0`
+
+    const createAccountWith = (overrides) => {
+      const signer = new SeedSignerBtc(SEED_PHRASE, PATH, SIGNER_CONFIG)
+
+      for (const [name, value] of Object.entries(overrides)) {
+        Object.defineProperty(signer, name, { get: () => value })
+      }
+
+      return new WalletAccountBtc(signer, CLIENT_CONFIG)
+    }
+
+    test('should return the signer\'s key origin by the account\'s address', async () => {
+      const keyOrigins = await account._getKeyOrigins()
+
+      expect(Object.keys(keyOrigins)).toEqual([ACCOUNTS[type].address])
+      expect(keyOrigins[ACCOUNTS[type].address].masterFingerprint).toBe(account._signer.masterFingerprint)
+      expect(keyOrigins[ACCOUNTS[type].address].path).toBe(ACCOUNTS[type].path)
+      expect(Buffer.from(keyOrigins[ACCOUNTS[type].address].pubkey).toString('hex')).toBe(ACCOUNTS[type].keyPair.publicKey)
+    })
+
+    test('should return no key origins if the signer has no master fingerprint', async () => {
+      const account = createAccountWith({ masterFingerprint: undefined })
+
+      expect(await account._getKeyOrigins()).toEqual({})
+
+      account.dispose()
+    })
+
+    test('should return no key origins if the signer can\'t provide its extended public key', async () => {
+      const account = createAccountWith({})
+
+      jest.spyOn(account._signer, 'getExtendedPublicKey').mockRejectedValue(new UnsupportedOperationError('getExtendedPublicKey()'))
+
+      expect(await account._getKeyOrigins()).toEqual({})
+
+      account.dispose()
+    })
+
+    test('should return no key origins if the signer\'s path is not absolute', async () => {
+      const account = createAccountWith({ path: "0'/0/0" })
+
+      expect(await account._getKeyOrigins()).toEqual({})
+
+      account.dispose()
+    })
+
+    test('should attach the key origin to the inputs and the change output of the PSBT given to the signer', async () => {
+      // The key origin never reaches the chain, so the broadcast transaction can't show it. Spy on the
+      // signer to capture the PSBT the account hands it; the spy calls through, so the send still works.
+      const signPsbt = jest.spyOn(account._signer, 'signPsbt')
+
+      await account.sendTransaction({ to: recipient, value: 1_000, feeRate: 1 })
+      await waiter.mine()
+
+      // The first argument of the first signPsbt call is the PSBT the signer received.
+      const psbt = Psbt.fromBase64(signPsbt.mock.calls[0][0], { network: networks.regtest })
+      // Restore the original method so the spy doesn't leak into the other tests sharing this account.
+      signPsbt.mockRestore()
+
+      const expected = [{ masterFingerprint: fromHex(account._signer.masterFingerprint), path: ACCOUNTS[type].path, pubkey: fromHex(ACCOUNTS[type].keyPair.publicKey) }]
+
+      expect(psbt.data.inputs.length).toBeGreaterThan(0)
+      for (const input of psbt.data.inputs) {
+        expect(input.bip32Derivation).toEqual(expected)
+      }
+
+      psbt.txOutputs.forEach(({ address }, index) => {
+        expect(psbt.data.outputs[index].bip32Derivation).toEqual(address === ACCOUNTS[type].address ? expected : undefined)
+      })
+    })
+  })
+
+  describe('signer trust boundary', () => {
+    const buildTransaction = () => ({ to: recipient, value: 1_000, feeRate: 1 })
+
+    const createAccountWith = (signPsbt) => {
+      const signer = new SeedSignerBtc(SEED_PHRASE, `${DERIVATION_PATH_PREFIX}/0'/0/0`, SIGNER_CONFIG)
+      const wrapped = Object.create(signer, { signPsbt: { value: (base64) => signPsbt(signer, base64) } })
+
+      return { signer, account: new WalletAccountBtc(wrapped, CLIENT_CONFIG) }
+    }
+
+    test('should hand the signer a base64 copy of the PSBT, never its own object', async () => {
+      let received
+      const { signer, account } = createAccountWith(async (signer, psbt) => {
+        received = psbt
+        return signer.signPsbt(psbt)
+      })
+
+      await account.signTransaction(buildTransaction())
+
+      expect(typeof received).toBe('string')
+      expect(() => Psbt.fromBase64(received)).not.toThrow()
+
+      account.dispose()
+      signer.dispose()
+    })
+
+    test('should reject a signer that returns a PSBT with a different unsigned transaction', async () => {
+      const { signer, account } = createAccountWith(async (signer, base64) => {
+        const copy = Psbt.fromBase64(base64, { network: networks.regtest })
+        copy.addOutput({ address: bitcoin.getNewAddress(), value: 1_000n })
+        return signer.signPsbt(copy)
+      })
+
+      const promise = account.sendTransaction(buildTransaction())
+
+      await expect(promise).rejects.toThrow(InvalidSignerError)
+      await expect(promise).rejects.toThrow('The signer returned an invalid PSBT.')
+
+      account.dispose()
+      signer.dispose()
+    })
+
+    test('should reject a signer that returns the PSBT without signing it', async () => {
+      const { signer, account } = createAccountWith(async (signer, base64) => base64)
+
+      const promise = account.signTransaction(buildTransaction())
+
+      await expect(promise).rejects.toThrow(InvalidSignerError)
+      await expect(promise).rejects.toThrow('The signer returned a missing or invalid signature.')
+
+      account.dispose()
+      signer.dispose()
+    })
+
+    test('should reject a signer that returns an invalid signature', async () => {
+      const { signer, account } = createAccountWith(async (signer, base64) => {
+        const signed = Psbt.fromBase64(await signer.signPsbt(base64), { network: networks.regtest })
+
+        for (const { partialSig } of signed.data.inputs) {
+          const { signature } = partialSig[0]
+
+          signature[signature.length - 2] ^= 1
+        }
+
+        return signed.toBase64()
+      })
+
+      const promise = account.signTransaction(buildTransaction())
+
+      await expect(promise).rejects.toThrow(InvalidSignerError)
+      await expect(promise).rejects.toThrow('The signer returned a missing or invalid signature.')
+
+      account.dispose()
+      signer.dispose()
+    })
+
+    test('should reject a signer that signs with a sighash type other than SIGHASH_ALL', async () => {
+      const keyPair = ECPair.fromPrivateKey(fromHex(ACCOUNTS[type].keyPair.privateKey), { network: networks.regtest })
+      const { signer, account } = createAccountWith(async (signer, base64) => {
+        const copy = Psbt.fromBase64(base64, { network: networks.regtest })
+
+        copy.data.inputs.forEach((input, index) => {
+          input.sighashType = Transaction.SIGHASH_NONE
+          copy.signInput(index, keyPair, [Transaction.SIGHASH_NONE])
+        })
+
+        return copy.toBase64()
+      })
+
+      const promise = account.signTransaction(buildTransaction())
+
+      await expect(promise).rejects.toThrow(InvalidSignerError)
+      await expect(promise).rejects.toThrow('The signer did not sign every input.')
+
+      account.dispose()
+      signer.dispose()
+    })
+  })
+
   describe('PrivateKeySignerBtc integration', () => {
     const MESSAGE = 'Dummy message to sign.'
     let accountPk, recipientPk
 
     beforeAll(async () => {
-      // Use the known private key for the first address for this bip
-      const privHex = ACCOUNTS[bip].keyPair.privateKey
+      // Use the known private key for the first address for this type
+      const privHex = ACCOUNTS[type].keyPair.privateKey
       accountPk = WalletAccountBtc.fromPrivateKey(privHex, { ...SIGNER_CONFIG, ...CLIENT_CONFIG })
       recipientPk = bitcoin.getNewAddress()
 
@@ -582,12 +895,12 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
 
     test('getAddress returns the expected address', async () => {
       const result = await accountPk.getAddress()
-      expect(result).toBe(ACCOUNTS[bip].address)
+      expect(result).toBe(ACCOUNTS[type].address)
     })
 
     test('sign with raw private key returns expected signature', async () => {
       const sig = await accountPk.sign(MESSAGE)
-      expect(sig).toBe(SIGNATURES[bip])
+      expect(sig).toBe(SIGNATURES[type])
     })
 
     test('verify with raw private key', async () => {
@@ -610,8 +923,28 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
       expect(fee).toBe(BigInt(feeSats))
     })
 
+    test('should return no key origins', async () => {
+      expect(await accountPk._getKeyOrigins()).toEqual({})
+    })
+
+    test('should not attach a key origin to the PSBT given to the signer', async () => {
+      // Spy on the signer to capture the PSBT the account hands it; the spy calls through, so the send still works.
+      const signPsbt = jest.spyOn(accountPk._signer, 'signPsbt')
+
+      await accountPk.sendTransaction({ to: recipientPk, value: 1_000, feeRate: 1 })
+      await waiter.mine()
+
+      const psbt = Psbt.fromBase64(signPsbt.mock.calls[0][0])
+      // Restore the original method so the spy doesn't leak into the other tests sharing this account.
+      signPsbt.mockRestore()
+
+      for (const entry of [...psbt.data.inputs, ...psbt.data.outputs]) {
+        expect(entry.bip32Derivation).toBeUndefined()
+      }
+    })
+
     test('should wipe the internally created signer on disposal', () => {
-      const account = WalletAccountBtc.fromPrivateKey(ACCOUNTS[bip].keyPair.privateKey, SIGNER_CONFIG)
+      const account = WalletAccountBtc.fromPrivateKey(ACCOUNTS[type].keyPair.privateKey, SIGNER_CONFIG)
 
       expect(account.keyPair.privateKey).not.toBeNull()
 
@@ -780,7 +1113,7 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
 
       expect(readOnlyAccount).toBeInstanceOf(WalletAccountReadOnlyBtc)
 
-      expect(await readOnlyAccount.getAddress()).toBe(ACCOUNTS[bip].address)
+      expect(await readOnlyAccount.getAddress()).toBe(ACCOUNTS[type].address)
 
       readOnlyAccount.dispose()
     })
@@ -910,10 +1243,10 @@ describe.each([44, 84])(`WalletAccountBtc`, (bip) => {
 
 describe('WalletAccountBtc legacy UTXO verification', () => {
   const REAL_VALUE = 50_000
-  const RECIPIENT = ACCOUNTS[84].address
+  const RECIPIENT = ACCOUNTS.p2wpkh.address
   const TRANSACTION = { to: RECIPIENT, value: 1_000, feeRate: 1 }
 
-  const ownScript = btcAddress.toOutputScript(ACCOUNTS[44].address, networks.regtest)
+  const ownScript = btcAddress.toOutputScript(ACCOUNTS.p2pkh.address, networks.regtest)
   const foreignScript = payments.p2pkh({ hash: Buffer.alloc(20, 1), network: networks.regtest }).output
 
   const buildPrevTx = (script, value) => {
@@ -923,15 +1256,15 @@ describe('WalletAccountBtc legacy UTXO verification', () => {
     return tx
   }
 
-  // A rogue provider can misreport `value` via listUnspent, hand back a fabricated
+  // A rogue provider can misreport `value` via listSpendable, hand back a fabricated
   // previous transaction via getTransaction, or claim a txid that doesn't match what
   // getTransaction actually returns — these three calls/fields model each independently.
   const createAccount = ({ reportedValue, prevTx, claimedTxHash = prevTx.getId() }) => new WalletAccountBtc(SEED_PHRASE, "0'/0/0", {
     network: 'regtest',
-    bip: 44,
+    type: 'p2pkh',
     client: {
       connect: async () => {},
-      listUnspent: async () => [{ outpoint: { txid: claimedTxHash, vout: 0 }, value: BigInt(reportedValue), height: 1 }],
+      listSpendable: async () => [{ outpoint: { txid: claimedTxHash, vout: 0 }, value: BigInt(reportedValue), height: 1 }],
       getTransaction: async () => prevTx.toHex()
     }
   })
@@ -943,7 +1276,7 @@ describe('WalletAccountBtc legacy UTXO verification', () => {
     const promise = account.signTransaction(TRANSACTION)
 
     await expect(promise).rejects.toThrow(AssertionError)
-    await expect(promise).rejects.toThrow('Previous transaction id mismatch')
+    await expect(promise).rejects.toThrow('Transaction id mismatch')
 
     account.dispose()
   })
@@ -984,6 +1317,146 @@ describe('WalletAccountBtc legacy UTXO verification', () => {
       Buffer.from(out.script).equals(Buffer.from(recipientScript)) && out.value === BigInt(TRANSACTION.value)
     )
     expect(paysRecipient).toBe(true)
+
+    account.dispose()
+  })
+})
+
+describe('WalletAccountBtc provider transaction id verification', () => {
+  const REQUESTED_TXID = 'a'.repeat(64)
+
+  const rogueTx = new Transaction()
+  rogueTx.addInput(Buffer.alloc(32), 0)
+  rogueTx.addOutput(btcAddress.toOutputScript(ACCOUNTS.p2pkh.address, networks.regtest), 1_000n)
+
+  const createAccount = () => new WalletAccountBtc(SEED_PHRASE, "0'/0/0", {
+    network: 'regtest',
+    type: 'p2pkh',
+    client: {
+      connect: async () => {},
+      getHistory: async () => [{ tx_hash: REQUESTED_TXID, height: 1 }],
+      getTransaction: async () => rogueTx.toHex()
+    }
+  })
+
+  test('should throw from getTransactionReceipt if the provider returns a transaction that doesn\'t match the hash', async () => {
+    const account = createAccount()
+
+    const promise = account.getTransactionReceipt(REQUESTED_TXID)
+
+    await expect(promise).rejects.toThrow(AssertionError)
+    await expect(promise).rejects.toThrow('Transaction id mismatch')
+
+    account.dispose()
+  })
+
+  test('should throw from quoteSendTransaction if the provider returns a previous transaction that doesn\'t match the input', async () => {
+    const account = createAccount()
+
+    const spend = new Transaction()
+    spend.addInput(Buffer.alloc(32, 1), 0)
+    spend.addOutput(btcAddress.toOutputScript(ACCOUNTS.p2wpkh.address, networks.regtest), 500n)
+
+    const promise = account.quoteSendTransaction(spend.toHex())
+
+    await expect(promise).rejects.toThrow(AssertionError)
+    await expect(promise).rejects.toThrow('Transaction id mismatch')
+
+    account.dispose()
+  })
+})
+
+describe('WalletAccountBtc UTXO selection', () => {
+  const network = networks.regtest
+  const FROM = ACCOUNTS.p2wpkh.address
+  const TO = payments.p2wpkh({ hash: Buffer.alloc(20, 7), network }).address
+
+  const prevTxs = {}
+
+  const utxo = (value, height, index) => {
+    const { txid, hex } = createPrevTx({ script: btcAddress.toOutputScript(FROM, network), value, index })
+
+    prevTxs[txid] = hex
+
+    return { outpoint: { txid, vout: 0 }, value: BigInt(value), height }
+  }
+
+  const CONFIRMED = utxo(100_000, 5, 1)
+  const UNCONFIRMED = utxo(900_000, 0, 2)
+  const MEMPOOL_SPENT = utxo(800_000, 6, 3)
+
+  const createAccount = ({ spendable, unspent, broadcast = async () => {} }) => new WalletAccountBtc(SEED_PHRASE, "0'/0/0", {
+    network: 'regtest',
+    type: 'p2wpkh',
+    client: {
+      connect: async () => {},
+      listSpendable: async () => spendable,
+      listUnspent: async () => {
+        if (!unspent) throw new Error('listUnspent must not be used to select inputs.')
+
+        return unspent
+      },
+      getTransaction: async (txid) => prevTxs[txid],
+      broadcast
+    }
+  })
+
+  test('should select inputs with listSpendable and never call listUnspent when quoting, signing or sweeping', async () => {
+    const account = createAccount({ spendable: [CONFIRMED] })
+    const fee = sweepFee({ from: FROM, to: TO, network })
+
+    const quote = await account.quoteSendTransaction({ to: TO, value: 10_000, feeRate: 1 })
+    const signedHex = await account.signTransaction({ to: TO, value: 10_000, feeRate: 1 })
+    const maxSpendable = await account.getMaxSpendable({ to: TO, feeRate: 1 })
+
+    expect(quote.fee).toBeGreaterThan(0n)
+    expect(Transaction.fromHex(signedHex).ins).toHaveLength(1)
+    expect(maxSpendable).toEqual({ amount: 100_000n - fee, fee, changeValue: 0n })
+
+    account.dispose()
+  })
+
+  test('should ignore unconfirmed and mempool-spent UTXOs that listUnspent reports', async () => {
+    const account = createAccount({
+      spendable: [CONFIRMED],
+      unspent: [CONFIRMED, UNCONFIRMED, MEMPOOL_SPENT]
+    })
+    const fee = sweepFee({ from: FROM, to: TO, network })
+
+    const maxSpendable = await account.getMaxSpendable({ to: TO, feeRate: 1 })
+
+    expect(maxSpendable).toEqual({ amount: 100_000n - fee, fee, changeValue: 0n })
+
+    // Only the confirmed UTXO is available, so an amount that the decoys would cover must fail
+    const quote = account.quoteSendTransaction({ to: TO, value: 500_000, feeRate: 1 })
+    const signed = account.signTransaction({ to: TO, value: 500_000, feeRate: 1 })
+
+    for (const promise of [quote, signed]) {
+      await expect(promise).rejects.toThrow(TransactionError)
+      await expect(promise).rejects.toMatchObject({ reason: TransactionErrorReason.INSUFFICIENT_BALANCE })
+    }
+
+    account.dispose()
+  })
+
+  test('should broadcast a transaction that spends only the listSpendable UTXOs', async () => {
+    const broadcasted = []
+    const account = createAccount({
+      spendable: [CONFIRMED],
+      unspent: [],
+      broadcast: async (hex) => {
+        broadcasted.push(hex)
+      }
+    })
+
+    const { hash } = await account.sendTransaction({ to: TO, value: 10_000, feeRate: 1 })
+
+    const transaction = Transaction.fromHex(broadcasted[0])
+
+    expect(broadcasted).toHaveLength(1)
+    expect(transaction.ins.map(input => `${Buffer.from(input.hash).reverse().toString('hex')}:${input.index}`))
+      .toEqual([`${CONFIRMED.outpoint.txid}:${CONFIRMED.outpoint.vout}`])
+    expect(hash).toBe(transaction.getId())
 
     account.dispose()
   })

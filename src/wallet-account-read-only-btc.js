@@ -14,17 +14,21 @@
 
 'use strict'
 
-import { WalletAccountReadOnly, NoSuchElementError, TransactionError, TransactionErrorReason, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
+import { WalletAccountReadOnly, AssertionError, NoSuchElementError, TransactionError, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
 
-import { coinselect } from '@bitcoinerlab/coinselect'
+import { networks, Transaction } from 'bitcoinjs-lib'
 
-import { address as btcAddress, networks, Transaction } from 'bitcoinjs-lib'
+import pLimit from 'p-limit'
+import { LRUCache } from 'lru-cache'
 
 import FailoverProvider from '@tetherto/wdk-failover-provider'
 
-import { Output, bitcoinMessage } from './crypto-engine.js'
+import { bitcoinMessage } from './crypto-engine.js'
+
+import { assertNoBipOption, resolveNetwork } from './primitives/index.js'
 
 import { BlockbookClient, ElectrumTcp, ElectrumSsl, ElectrumTls, ElectrumWs } from './transports/index.js'
+import { planSpend, planSweep } from './primitives/psbt.js'
 
 /** @typedef {import('./transports/index.js').MempoolElectrumConfig} MempoolElectrumConfig */
 /** @typedef {import('./transports/index.js').MempoolElectrumClient} MempoolElectrumClient */
@@ -35,8 +39,10 @@ import { BlockbookClient, ElectrumTcp, ElectrumSsl, ElectrumTls, ElectrumWs } fr
 /** @typedef {import('./primitives/index.js').Utxo} Utxo */
 /** @typedef {import('./primitives/index.js').SpendPlan} SpendPlan */
 /** @typedef {import('@bitcoinerlab/descriptors').OutputInstance} OutputInstance */
+/** @typedef {import('./primitives/index.js').ScriptType} ScriptType */
 /** @typedef {import('bitcoinjs-lib').Network} Network */
 /** @typedef {import('bitcoinjs-lib').Transaction} BtcTransactionReceipt */
+/** @typedef {import('p-limit').LimitFunction} LimitFunction */
 
 /** @typedef {import('@tetherto/wdk-wallet').IDisposable} IDisposable */
 /** @typedef {import('@tetherto/wdk-wallet').TransactionResult} TransactionResult */
@@ -87,7 +93,7 @@ import { BlockbookClient, ElectrumTcp, ElectrumSsl, ElectrumTls, ElectrumWs } fr
  * @typedef {Object} BtcWalletConfig
  * @property {IBtcClient | BtcClientDescriptor | Array<IBtcClient | BtcClientDescriptor>} [client] - The bitcoin client, or a list of bitcoin client options for connection fallback.
  * @property {"bitcoin" | "regtest" | "testnet"} [network] - The name of the network to use (default: "bitcoin").
- * @property {44 | 84} [bip] - The BIP address type: 44 (P2PKH / legacy) or 84 (P2WPKH / native SegWit) (default: 84). Wallet classes map it to the signer's address type when constructing signers.
+ * @property {ScriptType} [type] - The script type of the account's address: "p2pkh" (BIP-44) or "p2wpkh" (native SegWit, BIP-84) (default: "p2wpkh"). Wallet classes pass it to the signers they construct.
  * @property {number} [retries] - The number of retries in the failover mechanism.
  * @property {number | bigint} [transactionMaxFee] - The maximum fee amount for sendTransaction and signTransaction operations.
  */
@@ -99,23 +105,9 @@ import { BlockbookClient, ElectrumTcp, ElectrumSsl, ElectrumTls, ElectrumWs } fr
  * @property {bigint} changeValue - The estimated change value in satoshis.
  */
 
-const MIN_TX_FEE_SATS = 141
-const MAX_UTXO_INPUTS = 200
 const FINAL_CONFIRMATIONS = 6
-
-const BIP_BY_ADDRESS_PREFIX = {
-  1: 44,
-  m: 44,
-  n: 44,
-  bc1q: 84,
-  tb1q: 84,
-  bcrt1q: 84
-}
-
-const DUST_LIMIT = {
-  44: 546n,
-  84: 294n
-}
+const MAX_CONCURRENT_REQUESTS = 8
+const MAX_CACHE_ENTRIES = 1000
 
 /** @implements {IDisposable} */
 export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
@@ -123,18 +115,20 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
    * Creates a new bitcoin read-only wallet account.
    *
    * @param {string} address - The account's address.
-   * @param {Omit<BtcWalletConfig, 'bip' | 'transactionMaxFee'>} [config] - The configuration object.
+   * @param {Omit<BtcWalletConfig, 'type' | 'transactionMaxFee'>} [config] - The configuration object.
+   * @throws {ValueError} If the removed `bip` option is given.
    */
   constructor (address, config = {}) {
-    super(address, config)
+    super(address)
+    assertNoBipOption(config)
 
     /**
      * The read-only wallet account configuration.
      *
      * @protected
-     * @type {Omit<BtcWalletConfig, 'bip' | 'transactionMaxFee'>}
+     * @type {Omit<BtcWalletConfig, 'type' | 'transactionMaxFee'>}
      */
-    this._config = config
+    this._config = { ...config, network: resolveNetwork(config.network) }
 
     /**
      * The network.
@@ -142,7 +136,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
      * @protected
      * @type {Network}
      */
-    this._network = networks[this._config.network] || networks.bitcoin
+    this._network = networks[this._config.network]
 
     const clientOptions = config.client ? [config.client].flat() : [{ type: 'electrum', clientConfig: { host: 'electrum.blockstream.info', port: 50_001 } }]
 
@@ -171,20 +165,28 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
     }
 
     /**
-     * The dust limit in satoshis based on the BIP type, cached after the first computation.
-     *
-     * @private
-     * @type {bigint | undefined}
-     */
-    this._dustLimit = undefined
-
-    /**
      * True if the read-only wallet account has been disposed.
      *
      * @protected
      * @type {boolean}
      */
     this._disposed = false
+
+    /**
+     * The raw hex of the verified transactions fetched so far, by txid.
+     *
+     * @protected
+     * @type {LRUCache<string, string>}
+     */
+    this._txCache = new LRUCache({ max: MAX_CACHE_ENTRIES })
+
+    /**
+     * Limits the number of concurrent transaction requests.
+     *
+     * @protected
+     * @type {LimitFunction}
+     */
+    this._limitConcurrency = pLimit(MAX_CONCURRENT_REQUESTS)
   }
 
   /**
@@ -194,16 +196,6 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
    */
   get disposed () {
     return this._disposed
-  }
-
-  /** @private */
-  async _getDustLimit () {
-    if (this._dustLimit === undefined) {
-      const address = await this.getAddress()
-      const prefix = Object.keys(BIP_BY_ADDRESS_PREFIX).find(p => address.startsWith(p))
-      this._dustLimit = DUST_LIMIT[BIP_BY_ADDRESS_PREFIX[prefix] || 44]
-    }
-    return this._dustLimit
   }
 
   /**
@@ -248,7 +240,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
    *
    * @param {BtcTransaction} tx - The transaction.
    * @returns {Promise<Omit<TransactionResult, 'hash'>>} The transaction's quotes.
-   * @throws {ValueError} If the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
+   * @throws {ValueError} If the amount doesn't clear the dust limit.
    * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
    */
   async quoteSendTransaction ({ to, value, feeRate, confirmationTarget = 1 }) {
@@ -256,16 +248,16 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
 
     const address = await this.getAddress()
 
-    if (!feeRate) {
-      const feeEstimate = await this._client.estimateFee(confirmationTarget)
-      feeRate = Math.max(feeEstimate, 1)
-    }
+    feeRate = await this._resolveFeeRate(feeRate, confirmationTarget)
 
-    const { fee } = await this._planSpend({
+    value = BigInt(value)
+    const chainUtxos = await this._client.listSpendable(address)
+    const { fee } = planSpend({
       fromAddress: address,
-      toAddress: to,
-      amount: value,
-      feeRate
+      targets: [{ address: to, value }],
+      feeRate,
+      network: this._network,
+      chainUtxos
     })
 
     return { fee: BigInt(fee) }
@@ -291,6 +283,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
    * @param {string} hash - The transaction's hash.
    * @returns {Promise<BtcTransactionReceipt | null>} – The receipt, or null if the transaction has not been included in a block yet.
    * @throws {ValueError} If the hash is not a valid transaction hash.
+   * @throws {AssertionError} If the fetched transaction's id doesn't match the hash.
    */
   async getTransactionReceipt (hash) {
     if (!/^[0-9a-fA-F]{64}$/.test(hash)) {
@@ -307,11 +300,9 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
       return null
     }
 
-    const hex = await this._client.getTransaction(hash)
+    const hexes = await this._getTxs([hash])
 
-    const transaction = Transaction.fromHex(hex)
-
-    return transaction
+    return Transaction.fromHex(hexes[hash])
   }
 
   /**
@@ -321,6 +312,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
    * @returns {Promise<TransactionReceipt & BtcTransactionDetails>} The normalized receipt.
    * @throws {ValueError} If the hash is not a valid transaction hash.
    * @throws {NoSuchElementError} If no transaction has been found for the given hash.
+   * @throws {AssertionError} If the fetched transaction's id doesn't match the hash.
    */
   async getTransaction (hash) {
     // Normalize to lowercase: txids are case-insensitive but Electrum reports
@@ -341,7 +333,8 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
       throw new NoSuchElementError(`No transaction found for '${txid}'.`)
     }
 
-    const transaction = Transaction.fromHex(await this._client.getTransaction(txid))
+    const hexes = await this._getTxs([txid])
+    const transaction = Transaction.fromHex(hexes[txid])
 
     if (!item.height || item.height <= 0) {
       return {
@@ -403,6 +396,45 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
   }
 
   /**
+   * Fetches the raw transactions with the given ids, concurrently, verifying each one's id.
+   *
+   * @protected
+   * @param {string[]} txids - The transaction ids (duplicates are fetched once).
+   * @returns {Promise<{ [txId: string]: string }>} The raw hex of the transactions, by txid.
+   * @throws {AssertionError} If a fetched transaction's id doesn't match the requested one.
+   */
+  async _getTxs (txids) {
+    const hexes = {}
+    const missing = []
+
+    for (const txid of new Set(txids)) {
+      const cached = this._txCache.get(txid)
+
+      if (cached) {
+        hexes[txid] = cached
+      } else {
+        missing.push(txid)
+      }
+    }
+
+    const fetchHex = txid => this._limitConcurrency(() => this._client.getTransaction(txid))
+    const fetched = await Promise.all(missing.map(fetchHex))
+
+    for (const [index, txid] of missing.entries()) {
+      const hex = fetched[index]
+
+      if (Transaction.fromHex(hex).getId() !== txid) {
+        throw new AssertionError(`Transaction id mismatch for ${txid}.`)
+      }
+
+      this._txCache.set(txid, hex)
+      hexes[txid] = hex
+    }
+
+    return hexes
+  }
+
+  /**
    * The default poll cadence for {@link waitForTransaction}, in milliseconds. Set to 30 seconds to suit bitcoin's ~10-minute block time.
    *
    * @type {number}
@@ -422,85 +454,41 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
 
   /**
    * Returns an estimation of the maximum spendable amount (in satoshis) that can be sent in
-   * a single transaction, after subtracting estimated transaction fees.
+   * a single transaction, after subtracting the transaction fee.
    *
-   * The estimated maximum spendable amount can differ from the wallet's total balance.
-   * A transaction can only include up to MAX_UTXO_INPUTS (default: 200) unspents.
-   * Wallets holding more than this limit cannot spend their full balance in a
-   * single transaction. There will likely be some satoshis left over as change.
+   * All the account's unspent outputs are swept to the recipient, so no change is left over.
+   * If `opts.to` is omitted, the sweep is assumed to go to the account's own address.
+   * If the unspent outputs don't all fit in a standard-size transaction, only the largest ones that fit are counted.
+   * If there are no unspent outputs, or the funds cannot cover the fee and the recipient's dust limit, the amount is 0.
    *
    * @param {Object} [opts] - Options.
    * @param {number | bigint} [opts.feeRate] - Fee rate in sat/vB. If omitted, estimated via the client.
+   * @param {string} [opts.to] - The recipient's address. If omitted, the sweep is assumed to go to the account's own address.
    * @returns {Promise<BtcMaxSpendableResult>} The estimated maximum spendable result.
    */
   async getMaxSpendable (opts = {}) {
     await this._ensureConnected()
 
     const fromAddress = await this.getAddress()
+    const feeRate = await this._resolveFeeRate(opts.feeRate)
+    const chainUtxos = await this._client.listSpendable(fromAddress)
 
-    let feeRate
-    if (opts.feeRate) {
-      feeRate = Math.max(Number(opts.feeRate), 1)
-    } else {
-      const feeEstimate = await this._client.estimateFee(1)
-      feeRate = Math.max(feeEstimate, 1)
-    }
+    try {
+      const plan = planSweep({ fromAddress, toAddress: opts.to || fromAddress, chainUtxos, network: this._network, feeRate })
 
-    const chainUtxos = await this._client.listUnspent(fromAddress)
-    if (!chainUtxos || chainUtxos.length === 0) {
-      return { amount: 0n, fee: 0n, changeValue: 0n }
-    }
-
-    const unspent = chainUtxos.map(u => ({ ...u, value: Number(u.value) }))
-
-    const addr = String(fromAddress).toLowerCase()
-    const isP2WPKH =
-      addr.startsWith('bc1q') ||
-      addr.startsWith('tb1q') ||
-      addr.startsWith('bcrt1q')
-    const inputVBytes = isP2WPKH ? 68 : 148
-
-    const perInputFee = Math.ceil(inputVBytes * feeRate)
-    let spendableUtxos = unspent.filter(u => (u.value - perInputFee) > 0)
-    if (spendableUtxos.length === 0) {
-      return { amount: 0n, fee: 0n, changeValue: 0n }
-    }
-
-    if (spendableUtxos.length > MAX_UTXO_INPUTS) {
-      spendableUtxos = spendableUtxos
-        .sort((a, b) => b.value - a.value)
-        .slice(0, MAX_UTXO_INPUTS)
-    }
-
-    const totalInputValueSats = spendableUtxos.reduce((sum, u) => sum + u.value, 0)
-    const inputCount = spendableUtxos.length
-    const txOverheadVBytes = 11
-    const outputVBytes = 34
-
-    const twoOutputsVSize = txOverheadVBytes + (inputCount * inputVBytes) + (2 * outputVBytes)
-    const twoOutputsFeeSats = Math.max(Math.ceil(twoOutputsVSize * feeRate), MIN_TX_FEE_SATS)
-    const dustLimit = await this._getDustLimit()
-
-    const twoOutputsRecipientAmountSats = totalInputValueSats - twoOutputsFeeSats - Number(dustLimit)
-    if (twoOutputsRecipientAmountSats > Number(dustLimit)) {
       return {
-        amount: BigInt(twoOutputsRecipientAmountSats),
-        fee: BigInt(twoOutputsFeeSats),
-        changeValue: dustLimit
+        amount: plan.outputs[0].value,
+        fee: plan.fee,
+        changeValue: 0n
       }
-    }
+    } catch (e) {
+      if (!(e instanceof TransactionError)) throw e
 
-    const oneOutputVSize = txOverheadVBytes + (inputCount * inputVBytes) + outputVBytes
-    const oneOutputFeeSats = Math.max(Math.ceil(oneOutputVSize * feeRate), MIN_TX_FEE_SATS)
-    const oneOutputRecipientAmountSats = totalInputValueSats - oneOutputFeeSats
-    if (oneOutputRecipientAmountSats <= dustLimit) {
-      return { amount: 0n, fee: 0n, changeValue: 0n }
-    }
-
-    return {
-      amount: BigInt(oneOutputRecipientAmountSats),
-      fee: BigInt(oneOutputFeeSats),
-      changeValue: 0n
+      return {
+        amount: 0n,
+        fee: 0n,
+        changeValue: 0n
+      }
     }
   }
 
@@ -592,112 +580,15 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
     await this._client.connect()
   }
 
-  /** @private */
-  _toBigInt (v) { return typeof v === 'bigint' ? v : BigInt(Math.round(Number(v))) }
-
   /**
-   * Builds and returns a fee-aware funding plan for sending a transaction.
-   *
-   * Uses descriptors + coinselect to choose inputs, at a given feeRate (sats/vB). Returns the selected
-   * inputs, the outputs to create and the computed fee as a spend plan.
+   * Resolves the fee rate of a transaction: the given one, or an estimate from the client if none is given.
    *
    * @protected
-   * @param {Object} tx - The transaction.
-   * @param {string} tx.fromAddress - The sender's address.
-   * @param {string} tx.toAddress - The recipient's address.
-   * @param {number | bigint} tx.amount - The amount to send (in satoshis).
-   * @param {number | bigint} tx.feeRate - The fee rate (in sats/vB).
-   * @returns {Promise<SpendPlan>} - The spend plan.
-   * @throws {ValueError} If the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
-   * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
+   * @param {number | bigint} [feeRate] - The fee rate in sat/vB.
+   * @param {number} [confirmationTarget] - The confirmation target of the estimate, in blocks (default: 1).
+   * @returns {Promise<number>} The fee rate in sat/vB.
    */
-  async _planSpend ({ fromAddress, toAddress, amount, feeRate }) {
-    amount = this._toBigInt(amount)
-    feeRate = Math.max(Number(feeRate), 1)
-
-    const dustLimit = await this._getDustLimit()
-
-    if (amount <= dustLimit) {
-      throw new ValueError(`The amount must be bigger than the dust limit (= ${dustLimit}).`)
-    }
-
-    const network = this._network
-
-    const fromAddressScript = btcAddress.toOutputScript(fromAddress, network)
-    const fromAddressPrefix = Object.keys(BIP_BY_ADDRESS_PREFIX).find(p => fromAddress.startsWith(p))
-    const fromAddressScriptType = BIP_BY_ADDRESS_PREFIX[fromAddressPrefix] === 84 ? 'p2wpkh' : 'p2pkh'
-    const fromAddressOutput = new Output({ descriptor: `addr(${fromAddress})`, network })
-    const toAddressOutput = new Output({ descriptor: `addr(${toAddress})`, network })
-
-    const chainUtxos = await this._client.listUnspent(fromAddress)
-
-    if (!chainUtxos || chainUtxos.length === 0) {
-      throw new TransactionError('No unspent outputs available.', {
-        reason: TransactionErrorReason.INSUFFICIENT_BALANCE
-      })
-    }
-
-    /** @type {Array<Utxo & { output: OutputInstance }>} */
-    const utxos = chainUtxos.map(chainUtxo => ({
-      ...chainUtxo,
-      script: fromAddressScript,
-      address: fromAddress,
-      scriptType: fromAddressScriptType,
-      output: fromAddressOutput
-    }))
-
-    // coinselect reads only output and value and returns the selected objects as given,
-    // so the other Utxo fields carry through to the selected inputs
-    const result = coinselect({
-      utxos,
-      remainder: fromAddressOutput,
-      targets: [{ output: toAddressOutput, value: amount }],
-      feeRate
-    })
-
-    if (!result) {
-      throw new TransactionError('Insufficient balance to send the transaction.', {
-        reason: TransactionErrorReason.INSUFFICIENT_BALANCE
-      })
-    }
-
-    if (result.utxos.length > MAX_UTXO_INPUTS) {
-      throw new ValueError('Exceeded maximum allowed inputs for transaction.')
-    }
-
-    const fee = result.fee > BigInt(MIN_TX_FEE_SATS) ? result.fee : BigInt(MIN_TX_FEE_SATS)
-
-    /** @type {Utxo[]} */
-    const inputs = result.utxos.map(({ output, ...utxo }) => utxo)
-
-    const total = inputs.reduce((s, u) => s + u.value, 0n)
-    const changeValue = total - fee - amount
-
-    if (changeValue < 0n) {
-      throw new TransactionError('Insufficient balance after fees.', {
-        reason: TransactionErrorReason.INSUFFICIENT_BALANCE
-      })
-    }
-
-    if (changeValue <= dustLimit) {
-      return {
-        inputs,
-        outputs: [{ address: toAddress, value: amount }],
-        fee: fee + changeValue,
-        feeRate,
-        vsize: result.vsize
-      }
-    }
-
-    return {
-      inputs,
-      outputs: [
-        { address: toAddress, value: amount },
-        { address: fromAddress, value: changeValue, isChange: true }
-      ],
-      fee,
-      feeRate,
-      vsize: result.vsize
-    }
+  async _resolveFeeRate (feeRate, confirmationTarget = 1) {
+    return feeRate ? Number(feeRate) : await this._client.estimateFee(confirmationTarget)
   }
 }

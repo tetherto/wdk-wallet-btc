@@ -31,7 +31,7 @@ export default class BitcoinCli {
   }
 
   start () {
-    const { host, port, dataDir, zmqPort } = this._config
+    const { host, port, dataDir, zmqPort, dustRelayFee = 0, extraArgs = [] } = this._config
 
     const prefix = isWindows ? 'wsl ' : ''
     execSync(`${prefix}bitcoind -regtest -daemon ` +
@@ -40,10 +40,12 @@ export default class BitcoinCli {
       '-fallbackfee=0.0001 ' +
       '-paytxfee=0.0001 ' +
       '-minrelaytxfee=0.000001 ' +
+      `-dustrelayfee=${dustRelayFee} ` +
       `-rpcbind=${host} ` +
       `-rpcport=${port} ` +
       `-datadir=${dataDir} ` +
-      `-zmqpubhashblock=tcp://${host}:${zmqPort}`, EXEC_SYNC_OPTIONS)
+      `-zmqpubhashblock=tcp://${host}:${zmqPort} ` +
+      extraArgs.join(' '), EXEC_SYNC_OPTIONS)
   }
 
   stop () {
@@ -79,6 +81,10 @@ export default class BitcoinCli {
 
   generateToAddress (blocks, address) {
     return this.call(`generatetoaddress ${blocks} ${address}`)
+  }
+
+  testMempoolAccept (hex) {
+    return this.call(`testmempoolaccept '["${hex}"]'`)[0]
   }
 
   getMempoolEntry (txid) {

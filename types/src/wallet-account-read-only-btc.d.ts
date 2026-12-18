@@ -1,18 +1,28 @@
 export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly implements IDisposable {
     /**
+     * Creates a bitcoin client from a descriptor, or returns the client as-is if already instantiated.
+     *
+     * @protected
+     * @param {IBtcClient | BtcClientDescriptor} client - The bitcoin client or client descriptor.
+     * @param {"bitcoin" | "regtest" | "testnet"} [network] - The network name.
+     * @returns {IBtcClient} The bitcoin client.
+     */
+    protected static _createClient(client: IBtcClient | BtcClientDescriptor, network?: "bitcoin" | "regtest" | "testnet"): IBtcClient;
+    /**
      * Creates a new bitcoin read-only wallet account.
      *
      * @param {string} address - The account's address.
-     * @param {Omit<BtcWalletConfig, 'bip' | 'transactionMaxFee'>} [config] - The configuration object.
+     * @param {Omit<BtcWalletConfig, 'type' | 'transactionMaxFee'>} [config] - The configuration object.
+     * @throws {ValueError} If the removed `bip` option is given.
      */
-    constructor(address: string, config?: Omit<BtcWalletConfig, "bip" | "transactionMaxFee">);
+    constructor(address: string, config?: Omit<BtcWalletConfig, "type" | "transactionMaxFee">);
     /**
      * The read-only wallet account configuration.
      *
      * @protected
-     * @type {Omit<BtcWalletConfig, 'bip' | 'transactionMaxFee'>}
+     * @type {Omit<BtcWalletConfig, 'type' | 'transactionMaxFee'>}
      */
-    protected _config: Omit<BtcWalletConfig, "bip" | "transactionMaxFee">;
+    protected _config: Omit<BtcWalletConfig, "type" | "transactionMaxFee">;
     /**
      * The network.
      *
@@ -41,23 +51,28 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly impl
      * @type {Array<boolean>}
      */
     get _isExternalClient(): Array<boolean>;
-    /**
-     * The dust limit in satoshis based on the BIP type, cached after the first computation.
-     *
-     * @private
-     * @type {bigint | undefined}
-     */
-    private _dustLimit: bigint | undefined;
     /** @private */
     private _disposed;
+    /**
+     * The raw hex of the verified transactions fetched so far, by txid.
+     *
+     * @protected
+     * @type {LRUCache<string, string>}
+     */
+    protected _txCache: LRUCache<string, string>;
+    /**
+     * Limits the number of concurrent transaction requests.
+     *
+     * @protected
+     * @type {LimitFunction}
+     */
+    protected _limitConcurrency: LimitFunction;
     /**
      * True once this account's own {@link dispose} method has been called.
      *
      * @type {boolean}
      */
     get disposed(): boolean;
-    /** @private */
-    private _getDustLimit;
     /**
      * Returns the account's bitcoin balance.
      *
@@ -79,7 +94,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly impl
      *
      * @param {BtcTransaction} tx - The transaction.
      * @returns {Promise<Omit<TransactionResult, 'hash'>>} The transaction's quotes.
-     * @throws {ValueError} If the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
+     * @throws {ValueError} If the amount doesn't clear the dust limit.
      * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
      */
     quoteSendTransaction({ to, value, feeRate, confirmationTarget }: BtcTransaction): Promise<Omit<TransactionResult, "hash">>;
@@ -100,6 +115,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly impl
      * @param {string} hash - The transaction's hash.
      * @returns {Promise<BtcTransactionReceipt | null>} – The receipt, or null if the transaction has not been included in a block yet.
      * @throws {ValueError} If the hash is not a valid transaction hash.
+     * @throws {AssertionError} If the fetched transaction's id doesn't match the hash.
      */
     getTransactionReceipt(hash: string): Promise<BtcTransactionReceipt | null>;
     /**
@@ -109,6 +125,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly impl
      * @returns {Promise<TransactionReceipt & BtcTransactionDetails>} The normalized receipt.
      * @throws {ValueError} If the hash is not a valid transaction hash.
      * @throws {NoSuchElementError} If no transaction has been found for the given hash.
+     * @throws {AssertionError} If the fetched transaction's id doesn't match the hash.
      */
     getTransaction(hash: string): Promise<TransactionReceipt & BtcTransactionDetails>;
     /**
@@ -134,6 +151,17 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly impl
      */
     protected _getConfirmations(height: number): Promise<number | null>;
     /**
+     * Fetches the raw transactions with the given ids, concurrently, verifying each one's id.
+     *
+     * @protected
+     * @param {string[]} txids - The transaction ids (duplicates are fetched once).
+     * @returns {Promise<{ [txId: string]: string }>} The raw hex of the transactions, by txid.
+     * @throws {AssertionError} If a fetched transaction's id doesn't match the requested one.
+     */
+    protected _getTxs(txids: string[]): Promise<{
+        [txId: string]: string;
+    }>;
+    /**
      * The default poll cadence for {@link waitForTransaction}, in milliseconds. Set to 30 seconds to suit bitcoin's ~10-minute block time.
      *
      * @type {number}
@@ -147,19 +175,21 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly impl
     get defaultWaitTimeout(): number;
     /**
      * Returns an estimation of the maximum spendable amount (in satoshis) that can be sent in
-     * a single transaction, after subtracting estimated transaction fees.
+     * a single transaction, after subtracting the transaction fee.
      *
-     * The estimated maximum spendable amount can differ from the wallet's total balance.
-     * A transaction can only include up to MAX_UTXO_INPUTS (default: 200) unspents.
-     * Wallets holding more than this limit cannot spend their full balance in a
-     * single transaction. There will likely be some satoshis left over as change.
+     * All the account's unspent outputs are swept to the recipient, so no change is left over.
+     * If `opts.to` is omitted, the sweep is assumed to go to the account's own address.
+     * If the unspent outputs don't all fit in a standard-size transaction, only the largest ones that fit are counted.
+     * If there are no unspent outputs, or the funds cannot cover the fee and the recipient's dust limit, the amount is 0.
      *
      * @param {Object} [opts] - Options.
      * @param {number | bigint} [opts.feeRate] - Fee rate in sat/vB. If omitted, estimated via the client.
+     * @param {string} [opts.to] - The recipient's address. If omitted, the sweep is assumed to go to the account's own address.
      * @returns {Promise<BtcMaxSpendableResult>} The estimated maximum spendable result.
      */
     getMaxSpendable(opts?: {
         feeRate?: number | bigint;
+        to?: string;
     }): Promise<BtcMaxSpendableResult>;
     /**
      * Closes any internal connection with the server.
@@ -173,6 +203,15 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly impl
      */
     protected _ensureConnected(): Promise<void>;
     /**
+     * Resolves the fee rate of a transaction: the given one, or an estimate from the client if none is given.
+     *
+     * @protected
+     * @param {number | bigint} [feeRate] - The fee rate in sat/vB.
+     * @param {number} [confirmationTarget] - The confirmation target of the estimate, in blocks (default: 1).
+     * @returns {Promise<number>} The fee rate in sat/vB.
+     */
+    protected _resolveFeeRate(feeRate?: number | bigint, confirmationTarget?: number): Promise<number>;
+    /**
      * Creates a bitcoin client from a descriptor, or returns the client as-is if already instantiated.
      *
      * @protected
@@ -181,30 +220,6 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly impl
      * @returns {IBtcClient} The bitcoin client.
      */
     protected static _createClient(client: IBtcClient | BtcClientDescriptor, network?: "bitcoin" | "regtest" | "testnet"): IBtcClient;
-    /** @private */
-    private _toBigInt;
-    /**
-     * Builds and returns a fee-aware funding plan for sending a transaction.
-     *
-     * Uses descriptors + coinselect to choose inputs, at a given feeRate (sats/vB). Returns the selected
-     * inputs, the outputs to create and the computed fee as a spend plan.
-     *
-     * @protected
-     * @param {Object} tx - The transaction.
-     * @param {string} tx.fromAddress - The sender's address.
-     * @param {string} tx.toAddress - The recipient's address.
-     * @param {number | bigint} tx.amount - The amount to send (in satoshis).
-     * @param {number | bigint} tx.feeRate - The fee rate (in sats/vB).
-     * @returns {Promise<SpendPlan>} - The spend plan.
-     * @throws {ValueError} If the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
-     * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
-     */
-    protected _planSpend({ fromAddress, toAddress, amount, feeRate }: {
-        fromAddress: string;
-        toAddress: string;
-        amount: number | bigint;
-        feeRate: number | bigint;
-    }): Promise<SpendPlan>;
     /**
      * Verifies a message's signature.
      *
@@ -222,8 +237,11 @@ export type ElectrumWsConfig = import("./transports/ws.js").ElectrumWsConfig;
 export type Utxo = import("./primitives/index.js").Utxo;
 export type SpendPlan = import("./primitives/index.js").SpendPlan;
 export type OutputInstance = import("@bitcoinerlab/descriptors").OutputInstance;
+export type ScriptType = import("./primitives/index.js").ScriptType;
 export type Network = import("bitcoinjs-lib").Network;
 export type BtcTransactionReceipt = import("bitcoinjs-lib").Transaction;
+export type LRUCache<K extends {}, V extends {}> = import("lru-cache").LRUCache<K, V>;
+export type LimitFunction = import("p-limit").LimitFunction;
 export type IDisposable = import("@tetherto/wdk-wallet").IDisposable;
 export type TransactionResult = import("@tetherto/wdk-wallet").TransactionResult;
 export type TransferOptions = import("@tetherto/wdk-wallet").TransferOptions;
@@ -302,9 +320,9 @@ export type BtcWalletConfig = {
      */
     network?: "bitcoin" | "regtest" | "testnet";
     /**
-     * - The BIP address type: 44 (P2PKH / legacy) or 84 (P2WPKH / native SegWit) (default: 84). Wallet classes map it to the signer's address type when constructing signers.
+     * - The script type of the account's address: "p2pkh" (BIP-44) or "p2wpkh" (native SegWit, BIP-84) (default: "p2wpkh"). Wallet classes pass it to the signers they construct.
      */
-    bip?: 44 | 84;
+    type?: ScriptType;
     /**
      * - The number of retries in the failover mechanism.
      */
