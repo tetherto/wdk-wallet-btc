@@ -6,6 +6,7 @@ import { Psbt, networks, payments, Transaction, address as btcAddress } from 'bi
 import { DisposalError, ValueError } from '@tetherto/wdk-wallet'
 
 import SeedSignerBtc from '../../src/signers/seed-signer-btc.js'
+import { NoInputsSignedError } from '../../src/signers/errors.js'
 
 const VALID_SEED_PHRASE = 'cook voyage document eight skate token alien guide drink uncle term abuse'
 
@@ -559,7 +560,7 @@ describe('SeedSignerBtc', () => {
       psbt.addInput({ hash: '33'.repeat(32), index: 0, witnessUtxo: { script: foreignScript, value: BigInt(50000) } })
       psbt.addOutput({ address: PSBT_FOREIGN_ADDRESS, value: BigInt(40000) })
 
-      await expect(signer.signPsbt(psbt)).rejects.toThrow('No inputs were signed')
+      await expect(signer.signPsbt(psbt)).rejects.toThrow(NoInputsSignedError)
 
       signer.dispose()
     })
