@@ -279,7 +279,15 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
 
       await new Promise((resolve) => setTimeout(resolve, POLLING_INTERVAL))
 
-      const currentUtxos = await this._client.listUnspent(address)
+      let currentUtxos
+
+      try {
+        currentUtxos = await this._client.listUnspent(address)
+      } catch {
+        // The transaction is already broadcast: stop polling and return its hash, so the caller doesn't retry it.
+        break
+      }
+
       const hasSpentOutpoints = currentUtxos
         .some(({ outpoint }) => spentOutpoints.has(`${outpoint.txid}:${outpoint.vout}`))
 
