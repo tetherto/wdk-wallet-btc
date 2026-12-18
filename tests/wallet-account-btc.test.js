@@ -10,7 +10,7 @@ import { BitcoinCli, Waiter } from './helpers/index.js'
 
 import { WalletAccountBtc, WalletAccountReadOnlyBtc } from '../index.js'
 import SeedSignerBtc from '../src/signers/index.js'
-import { AssertionError, DisposalError, MaximumFeeExceededError, TransactionError, TransactionErrorReason, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
+import { AssertionError, DisposalError, MaximumFeeExceededError, ProviderError, ProviderErrorReason, TransactionError, TransactionErrorReason, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
 
 const SEED_PHRASE = 'cook voyage document eight skate token alien guide drink uncle term abuse'
 
@@ -984,6 +984,70 @@ describe('WalletAccountBtc legacy UTXO verification', () => {
       Buffer.from(out.script).equals(Buffer.from(recipientScript)) && out.value === BigInt(TRANSACTION.value)
     )
     expect(paysRecipient).toBe(true)
+
+    account.dispose()
+  })
+})
+
+describe('WalletAccountBtc getTransfers provider failures', () => {
+  const ownScript = btcAddress.toOutputScript(ACCOUNTS[84].address, networks.regtest)
+
+  const fundingTx = new Transaction()
+  fundingTx.addInput(Buffer.alloc(32, 1), 0)
+  fundingTx.addOutput(ownScript, 50_000n)
+
+  const createAccount = (client) => new WalletAccountBtc(SEED_PHRASE, "0'/0/0", {
+    network: 'regtest',
+    bip: 84,
+    client: {
+      connect: async () => {},
+      getHistory: async () => [{ tx_hash: fundingTx.getId(), height: 1 }],
+      ...client
+    }
+  })
+
+  test('should throw a provider error if the history cannot be fetched', async () => {
+    const cause = new Error('Connection dropped')
+    const account = createAccount({ getHistory: async () => { throw cause } })
+
+    const promise = account.getTransfers()
+
+    await expect(promise).rejects.toThrow(ProviderError)
+    await expect(promise).rejects.toMatchObject({ cause })
+
+    account.dispose()
+  })
+
+  test('should throw a provider error if a transaction cannot be fetched', async () => {
+    const cause = new Error('Connection dropped')
+    const account = createAccount({ getTransaction: async () => { throw cause } })
+
+    const promise = account.getTransfers()
+
+    await expect(promise).rejects.toThrow(ProviderError)
+    await expect(promise).rejects.toMatchObject({ cause })
+
+    account.dispose()
+  })
+
+  test('should throw a provider error if a previous transaction cannot be fetched', async () => {
+    const account = createAccount({
+      getTransaction: async (txid) => {
+        if (txid === fundingTx.getId()) return fundingTx.toHex()
+        throw new Error('Connection dropped')
+      }
+    })
+
+    await expect(account.getTransfers()).rejects.toThrow(ProviderError)
+
+    account.dispose()
+  })
+
+  test('should rethrow provider errors from the client as they are', async () => {
+    const error = new ProviderError('Timed out', { reason: ProviderErrorReason.REQUEST_TIMEOUT })
+    const account = createAccount({ getTransaction: async () => { throw error } })
+
+    await expect(account.getTransfers()).rejects.toBe(error)
 
     account.dispose()
   })
