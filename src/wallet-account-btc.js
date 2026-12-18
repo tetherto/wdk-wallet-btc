@@ -16,7 +16,7 @@
 import { address as btcAddress, Psbt, Transaction } from 'bitcoinjs-lib'
 import pLimit from 'p-limit'
 import { LRUCache } from 'lru-cache'
-import { AssertionError, DisposalError, MaximumFeeExceededError, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
+import { AssertionError, DisposalError, MaximumFeeExceededError, ProviderError, ProviderErrorReason, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
 
 import PrivateKeySignerBtc from './signers/private-key-signer-btc.js'
 import SeedSignerBtc, { getBtcDerivationPathPrefix } from './signers/seed-signer-btc.js'
@@ -322,7 +322,14 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
 
     const network = this._network
     const address = await this.getAddress()
+
+    const toProviderError = (message) => (err) => {
+      if (err instanceof ProviderError) throw err
+      throw new ProviderError(message, { reason: ProviderErrorReason.NETWORK_ERROR, cause: err })
+    }
+
     const history = await this._client.getHistory(address)
+      .catch(toProviderError('Failed to fetch the transaction history.'))
 
     const myScript = btcAddress.toOutputScript(address, network)
 
@@ -335,7 +342,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
       if (cached) return cached
       const hex = await limitConcurrency(() =>
         this._client.getTransaction(txid)
-      )
+      ).catch(toProviderError(`Failed to fetch transaction ${txid}.`))
       const tx = Transaction.fromHex(hex)
       txCache.set(txid, tx)
       return tx
@@ -356,19 +363,8 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
     }
 
     const processHistoryItem = async (item) => {
-      let tx
-      try {
-        tx = await fetchTransaction(item.tx_hash)
-      } catch (err) {
-        console.warn('Failed to fetch transaction', item.tx_hash, err)
-        return []
-      }
-      const prevUtxos = await Promise.all(
-        tx.ins.map((input) => getPrevUtxo(input).catch((err) => {
-          console.warn('Failed to fetch prevUtxo', input, err)
-          return null
-        }))
-      )
+      const tx = await fetchTransaction(item.tx_hash)
+      const prevUtxos = await Promise.all(tx.ins.map(getPrevUtxo))
 
       let totalInputValue = 0n
       let isOutgoingTx = false
@@ -423,18 +419,9 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
     const filteredHistory = history.slice(skip)
     for (let i = 0; i < filteredHistory.length && transfers.length < limit; i += REQUEST_BATCH_SIZE) {
       const window = filteredHistory.slice(i, i + REQUEST_BATCH_SIZE)
-      const settled = await Promise.allSettled(
-        window.map((item) =>
-          processHistoryItem(item).catch((err) => {
-            console.warn('Failed to process history item', item, err)
-            return []
-          })
-        )
-      )
-      for (const res of settled) {
+      const results = await Promise.all(window.map(processHistoryItem))
+      for (const rows of results) {
         if (transfers.length >= limit) break
-        if (res.status !== 'fulfilled') continue
-        const rows = res.value || []
         for (const row of rows) {
           transfers.push(row)
           if (transfers.length >= limit) break
