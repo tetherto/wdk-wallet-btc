@@ -340,6 +340,8 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    * @param {number} [options.limit] - The number of transfers to return (default: 10).
    * @param {number} [options.skip] - The number of transfers to skip (default: 0).
    * @returns {Promise<BtcTransfer[]>} The bitcoin transfers.
+   * @throws {ProviderError} If the provider fails to return the history or one of its transactions.
+   * @throws {AssertionError} If the provider returns a transaction whose id doesn't match the one requested.
    */
   async getTransfers (options = {}) {
     await this._ensureConnected()
