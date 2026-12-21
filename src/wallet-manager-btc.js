@@ -18,7 +18,7 @@ import WalletManager, { DisposalError, InvalidSignerError, ValueError } from '@t
 import FailoverProvider from '@tetherto/wdk-failover-provider'
 
 import WalletAccountBtc from './wallet-account-btc.js'
-import { assertNoBipOption, getBtcDerivationPathPrefix } from './primitives/index.js'
+import { assertNoBipOption, assertNoSignerOptions, getBtcDerivationPathPrefix } from './primitives/index.js'
 import SeedSignerBtc from './signers/seed-signer-btc.js'
 
 /** @typedef {import('@tetherto/wdk-wallet').FeeRates} FeeRates */
@@ -48,7 +48,7 @@ export default class WalletManagerBtc extends WalletManager {
    * @param {ISignerBtc} signer - The default signer.
    * @param {Omit<BtcWalletConfig, 'network' | 'type'>} [config] - The configuration object. The network and address type are taken from the signer.
    * @throws {InvalidSignerError} If the default signer does not support account derivation.
-   * @throws {ValueError} If the removed `bip` option is given.
+   * @throws {ValueError} If a network or a type is given along with the signer, or the removed `bip` option is given.
    */
   /**
    * Creates a new wallet manager for the bitcoin blockchain from a BIP-39 seed.
@@ -65,6 +65,8 @@ export default class WalletManagerBtc extends WalletManager {
     let signer = seedOrSigner
     if (isSeed) {
       signer = new SeedSignerBtc(seedOrSigner, `m/${getBtcDerivationPathPrefix({ network, type })}`, { network, type })
+    } else {
+      assertNoSignerOptions(config)
     }
     super(signer, { ...walletConfig, network: signer.network })
 
@@ -172,7 +174,8 @@ export default class WalletManagerBtc extends WalletManager {
       if (signer.disposed) {
         throw new DisposalError('The given signer has been disposed.')
       }
-      const account = new WalletAccountBtc(signer, { ...this._config, client: this._clientList })
+      const { network, ...accountConfig } = this._config
+      const account = new WalletAccountBtc(signer, { ...accountConfig, client: this._clientList })
       this._accounts[key] = account
       return account
     }
@@ -215,7 +218,8 @@ export default class WalletManagerBtc extends WalletManager {
       throw new InvalidSignerError('The signer does not support account derivation.')
     }
     const childSigner = await signer.derive(path)
-    const account = new WalletAccountBtc(childSigner, { ...this._config, client: this._clientList, shouldWipeSignerOnDisposal: true })
+    const { network, ...accountConfig } = this._config
+    const account = new WalletAccountBtc(childSigner, { ...accountConfig, client: this._clientList, shouldWipeSignerOnDisposal: true })
     this._accounts[key] = account
     return account
   }

@@ -12,7 +12,7 @@ export default class WalletManagerBtc extends WalletManager<ISignerBtc> {
      * @param {ISignerBtc} signer - The default signer.
      * @param {Omit<BtcWalletConfig, 'network' | 'type'>} [config] - The configuration object. The network and address type are taken from the signer.
      * @throws {InvalidSignerError} If the default signer does not support account derivation.
-     * @throws {ValueError} If the removed `bip` option is given.
+     * @throws {ValueError} If a network or a type is given along with the signer, or the removed `bip` option is given.
      */
     constructor(signer: ISignerBtc, config?: Omit<BtcWalletConfig, "network" | "type">);
     /**

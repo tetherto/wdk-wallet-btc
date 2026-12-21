@@ -14,6 +14,12 @@ const PRIVATE_KEY = '15e083525dac99a2a9bba8f14a6eed9704a77c5994b1a9b4d7271ebd353
 const XPRV = 'xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi'
 const REGTEST_TPRV = 'tprv8ZgxMBicQKsPdUJHScd9WVMci7rDF7NnwJGLESCz6m56EdD2DaYM4rwf7oMAuFkyLGUKs3qBm1vjjC892KoBt8ZGhh7yQ8e51EdXCxVbWHg'
 
+// Given along with a regtest p2pkh signer.
+const SIGNER_OPTIONS = [
+  [{ network: 'bitcoin' }, 'network'],
+  [{ type: 'p2wpkh' }, 'type']
+]
+
 const SEED_BYTES = bip39.mnemonicToSeedSync(SEED_PHRASE)
 const PRIVATE_KEY_BYTES = Buffer.from(PRIVATE_KEY, 'hex')
 
@@ -365,17 +371,14 @@ describe('WalletAccountBtc constructor with a signer and a configuration', () =>
     signer.dispose()
   })
 
-  test('should take the network and the type from the signer, not from the configuration', async () => {
+  test.each(SIGNER_OPTIONS)('should throw if %p is given along with the signer', (config, option) => {
     const signer = new SeedSignerBtc(SEED_PHRASE, undefined, { network: 'regtest', type: 'p2pkh' })
 
-    const account = new WalletAccountBtc(signer, { network: 'bitcoin', type: 'p2wpkh' })
+    const build = () => new WalletAccountBtc(signer, config)
 
-    expect(account.path).toBe("m/44'/1'")
-    expect(await account.getAddress()).toBe(REGTEST_LEGACY_COIN_NODE)
-    expect(account._config.network).toBe('regtest')
-    expect(account._config.type).toBeUndefined()
+    expect(build).toThrow(ValueError)
+    expect(build).toThrow(`The '${option}' option is not accepted with a signer. It is taken from the signer.`)
 
-    account.dispose()
     signer.dispose()
   })
 
@@ -494,20 +497,14 @@ describe('WalletManagerBtc constructor with a signer and a configuration', () =>
     signer.dispose()
   })
 
-  test('should take the network and the type from the signer, not from the configuration', async () => {
+  test.each(SIGNER_OPTIONS)('should throw if %p is given along with the signer', (config, option) => {
     const signer = new SeedSignerBtc(SEED_PHRASE, undefined, { network: 'regtest', type: 'p2pkh' })
-    const wallet = new WalletManagerBtc(signer, { network: 'bitcoin', type: 'p2wpkh' })
 
-    const account = await wallet.getAccount(0)
+    const build = () => new WalletManagerBtc(signer, config)
 
-    expect(wallet._config.network).toBe('regtest')
-    expect(wallet._config.type).toBeUndefined()
-    expect(account.path).toBe("m/44'/1'/0'/0/0")
-    expect(await account.getAddress()).toBe(REGTEST_LEGACY_ACCOUNT_0)
-    expect(account._config.network).toBe('regtest')
-    expect(account._config.type).toBeUndefined()
+    expect(build).toThrow(ValueError)
+    expect(build).toThrow(`The '${option}' option is not accepted with a signer. It is taken from the signer.`)
 
-    wallet.dispose()
     signer.dispose()
   })
 })

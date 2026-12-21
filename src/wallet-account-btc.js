@@ -20,7 +20,7 @@ import { AssertionError, DisposalError, MaximumFeeExceededError, UnsupportedOper
 
 import { getDustLimit } from './primitives/dust.js'
 import PrivateKeySignerBtc from './signers/private-key-signer-btc.js'
-import { assertNoBipOption, getBtcDerivationPathPrefix } from './primitives/index.js'
+import { assertNoBipOption, assertNoSignerOptions, getBtcDerivationPathPrefix } from './primitives/index.js'
 import SeedSignerBtc from './signers/seed-signer-btc.js'
 import WalletAccountReadOnlyBtc from './wallet-account-read-only-btc.js'
 import { compare, fromHex, toHex } from 'uint8array-tools'
@@ -94,7 +94,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    * @overload
    * @param {ISignerBtc} signer - The signer.
    * @param {Omit<BtcWalletConfig, 'network' | 'type'> & SignerOptions} [config] - The configuration object. The network and address type are taken from the signer.
-   * @throws {ValueError} If a path is given along with the signer, or the removed `bip` option is given.
+   * @throws {ValueError} If a path, a network or a type is given along with the signer, or the removed `bip` option is given.
    */
 
   constructor (seedOrSigner, pathOrConfig = {}, config = {}) {
@@ -113,6 +113,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
         throw new ValueError('A path is not accepted with a signer. Use signer.derive(path) instead.')
       }
 
+      assertNoSignerOptions(pathOrConfig)
       const { network, type, ...accountConfig } = pathOrConfig
       signer = seedOrSigner
       configuration = accountConfig

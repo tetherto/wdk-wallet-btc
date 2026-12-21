@@ -59,14 +59,13 @@ const waiter = new Waiter(bitcoin, {
 describe.each(['p2pkh', 'p2wpkh'])('@wdk/wallet-btc (%s)', (type) => {
   const PURPOSE = type === 'p2pkh' ? 44 : 84
   const CONFIGURATION = {
-    client: { type: 'electrum', clientConfig: { host: HOST, port: ELECTRUM_PORT } },
-    network: 'regtest'
+    client: { type: 'electrum', clientConfig: { host: HOST, port: ELECTRUM_PORT } }
   }
 
   let wallet
 
   beforeAll(async () => {
-    const signer = new SeedSignerBtc(SEED_PHRASE, `m/${PURPOSE}'/1'`, { network: CONFIGURATION.network, type })
+    const signer = new SeedSignerBtc(SEED_PHRASE, `m/${PURPOSE}'/1'`, { network: 'regtest', type })
     wallet = new WalletManagerBtc(signer, CONFIGURATION)
 
     bitcoin.sendToAddress(ACCOUNT_0.address[type], 1)

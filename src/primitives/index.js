@@ -134,6 +134,22 @@ export function assertNoBipOption (config) {
 }
 
 /**
+ * Checks that a configuration given along with a signer has no `network` or `type` option, since
+ * both are taken from the signer.
+ *
+ * @internal
+ * @param {{ network?: unknown, type?: unknown }} config - The configuration.
+ * @throws {ValueError} If the configuration has a `network` or `type` option.
+ */
+export function assertNoSignerOptions (config) {
+  for (const option of ['network', 'type']) {
+    if (config[option] !== undefined) {
+      throw new ValueError(`The '${option}' option is not accepted with a signer. It is taken from the signer.`)
+    }
+  }
+}
+
+/**
  * A segment of a BIP-32 derivation path.
  *
  * @typedef {Object} PathSegment
