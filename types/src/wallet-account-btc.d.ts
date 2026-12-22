@@ -33,7 +33,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc implement
      *
      * @param {ISignerBtc} signer - The signer.
      * @param {Omit<BtcWalletConfig, 'network' | 'type'> & SignerOptions} [config] - The configuration object. The network and address type are taken from the signer.
-     * @throws {ValueError} If a path is given along with the signer, or the removed `bip` option is given.
+     * @throws {ValueError} If a path, a network or a type is given along with the signer, or the removed `bip` option is given.
      */
     constructor(signer: ISignerBtc, config?: Omit<BtcWalletConfig, "network" | "type"> & SignerOptions);
     /**
