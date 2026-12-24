@@ -284,7 +284,8 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
       try {
         currentUtxos = await this._client.listUnspent(address)
       } catch {
-        // The transaction is already broadcast: stop polling and return its hash, so the caller doesn't retry it.
+        // broadcast() resolved, so assume the transaction was sent: stop polling and return its hash,
+        // so the caller doesn't retry it. broadcast() resolving doesn't prove this yet, see #179.
         break
       }
 
