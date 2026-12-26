@@ -26,6 +26,8 @@
 /** @typedef {import('@tetherto/wdk-wallet').WaitForTransactionOptions} WaitForTransactionOptions */
 
 /** @typedef {import('./src/wallet-account-read-only-btc.js').BtcTransaction} BtcTransaction */
+/** @typedef {import('./src/wallet-account-read-only-btc.js').BtcAmountTransaction} BtcAmountTransaction */
+/** @typedef {import('./src/wallet-account-read-only-btc.js').BtcSendMaxTransaction} BtcSendMaxTransaction */
 /** @typedef {import('./src/wallet-account-read-only-btc.js').BtcTransactionDetails} BtcTransactionDetails */
 /** @typedef {import('./src/wallet-account-read-only-btc.js').BtcWalletConfig} BtcWalletConfig */
 /** @typedef {import('./src/wallet-account-read-only-btc.js').BtcMaxSpendableResult} BtcMaxSpendableResult */

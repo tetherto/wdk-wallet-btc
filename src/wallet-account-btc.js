@@ -23,7 +23,7 @@ import SeedSignerBtc from './signers/seed-signer-btc.js'
 import WalletAccountReadOnlyBtc from './wallet-account-read-only-btc.js'
 import { compare, toHex } from 'uint8array-tools'
 import { BIP32, ecc } from './crypto-engine.js'
-import { buildPsbt, getSignedTransactionFee, planSpend } from './primitives/psbt.js'
+import { buildPsbt, getSignedTransactionFee, planSpend, planSweep } from './primitives/psbt.js'
 
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccount} IWalletAccount */
 
@@ -202,14 +202,16 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    * @param {BtcTransaction} tx - The transaction to sign.
    * @returns {Promise<string>} The signed raw transaction as a hex string.
    * @throws {MaximumFeeExceededError} If the transaction's cost exceeds the maximum transaction fee option.
-   * @throws {ValueError} If the amount doesn't clear the dust limit.
+   * @throws {ValueError} If both or neither of `value` and `sendMax` are set, or the amount doesn't clear the dust limit.
    * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
    * @throws {DisposalError} If the account, or the externally supplied signer it uses, has been disposed.
    */
-  async signTransaction ({ to, value, feeRate, confirmationTarget = 1 }) {
+  async signTransaction ({ to, value, feeRate, confirmationTarget = 1, sendMax }) {
     this._guardDisposed()
 
-    const { tx } = await this._buildSignedTransaction({ to, value, feeRate, confirmationTarget })
+    this._assertSendMax(value, sendMax)
+
+    const { tx } = await this._buildSignedTransaction({ to, value, feeRate, confirmationTarget, sendMax })
 
     return tx.hex
   }
@@ -219,7 +221,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    *
    * @param {BtcTransaction | string} tx - The transaction, or a signed raw transaction as a hex string.
    * @returns {Promise<Omit<TransactionResult, 'hash'>>} The transaction's quotes.
-   * @throws {ValueError} If the amount doesn't clear the dust limit.
+   * @throws {ValueError} If both or neither of `value` and `sendMax` are set, or the amount doesn't clear the dust limit.
    * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
    */
   async quoteSendTransaction (tx) {
@@ -242,7 +244,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    * @param {number} [timeoutMs] - Maximum milliseconds to poll for spent inputs to disappear from unspent outputs after broadcast.
    * @returns {Promise<TransactionResult>} The transaction's result.
    * @throws {MaximumFeeExceededError} If the transaction's cost exceeds the maximum transaction fee option.
-   * @throws {ValueError} If the amount doesn't clear the dust limit.
+   * @throws {ValueError} If both or neither of `value` and `sendMax` are set, or the amount doesn't clear the dust limit.
    * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
    * @throws {DisposalError} If the account, or the externally supplied signer it uses, has been disposed.
    */
@@ -267,8 +269,11 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
         throw new MaximumFeeExceededError('Exceeded maximum fee cost for transaction operation.')
       }
     } else {
-      const { to, value, feeRate, confirmationTarget = 1 } = tx
-      const { tx: builtTx, plan } = await this._buildSignedTransaction({ to, value, feeRate, confirmationTarget })
+      const { to, value, feeRate, confirmationTarget = 1, sendMax } = tx
+
+      this._assertSendMax(value, sendMax)
+
+      const { tx: builtTx, plan } = await this._buildSignedTransaction({ to, value, feeRate, confirmationTarget, sendMax })
 
       hex = builtTx.hex
       txid = builtTx.txid
@@ -525,6 +530,8 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
   /**
    * Plans, builds, signs and finalizes a send transaction.
    *
+   * With `sendMax`, the account's funds are swept to the recipient (as `planSweep` selects them) and `value` is ignored.
+   *
    * @private
    * @param {BtcTransaction} tx - The transaction to build.
    * @returns {Promise<{ tx: { txid: string, hex: string, fee: bigint, vsize: number }, plan: SpendPlan }>} The signed transaction and the spend plan it was built from.
@@ -534,20 +541,27 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    * @throws {InvalidSignerError} If the signer returns an invalid PSBT or a missing or invalid signature, or the signed PSBT can't be finalized or extracted.
    * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
    */
-  async _buildSignedTransaction ({ to, value, feeRate, confirmationTarget = 1 }) {
+  async _buildSignedTransaction ({ to, value, feeRate, confirmationTarget = 1, sendMax = false }) {
     await this._ensureConnected()
     const address = await this.getAddress()
     feeRate = await this._resolveFeeRate(feeRate, confirmationTarget)
 
-    value = BigInt(value)
     const chainUtxos = await this._client.listSpendable(address)
-    const plan = planSpend({
-      fromAddress: address,
-      targets: [{ address: to, value }],
-      feeRate,
-      network: this._network,
-      chainUtxos
-    })
+    const plan = sendMax === true
+      ? planSweep({
+        fromAddress: address,
+        toAddress: to,
+        feeRate,
+        network: this._network,
+        chainUtxos
+      })
+      : planSpend({
+        fromAddress: address,
+        targets: [{ address: to, value: BigInt(value) }],
+        feeRate,
+        network: this._network,
+        chainUtxos
+      })
 
     if (this._config.transactionMaxFee !== undefined && plan.fee > this._config.transactionMaxFee) {
       throw new MaximumFeeExceededError('Exceeded maximum fee cost for transaction operation.')

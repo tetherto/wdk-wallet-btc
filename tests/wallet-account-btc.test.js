@@ -299,6 +299,29 @@ describe.each(['p2pkh', 'p2wpkh'])('WalletAccountBtc (%s)', (type) => {
 
       accountBelowLimit.dispose()
     })
+
+    test('should sweep the funds to the recipient in a single output with sendMax', async () => {
+      const signedHex = await account.signTransaction({ to: recipient, sendMax: true, feeRate: 1 })
+
+      const tx = Transaction.fromHex(signedHex)
+
+      expect(tx.outs).toHaveLength(1)
+      expect(btcAddress.fromOutputScript(tx.outs[0].script, networks.regtest)).toBe(recipient)
+    })
+
+    test('should throw if both value and sendMax are set', async () => {
+      const promise = account.signTransaction({ to: recipient, value: 1_000, sendMax: true, feeRate: 1 })
+
+      await expect(promise).rejects.toThrow(ValueError)
+      await expect(promise).rejects.toThrow('Cannot set both value and sendMax.')
+    })
+
+    test('should throw if neither value nor sendMax is set', async () => {
+      const promise = account.signTransaction({ to: recipient, feeRate: 1 })
+
+      await expect(promise).rejects.toThrow(ValueError)
+      await expect(promise).rejects.toThrow('value is required unless sendMax is set.')
+    })
   })
 
   describe('quoteSendTransaction', () => {
@@ -319,6 +342,28 @@ describe.each(['p2pkh', 'p2wpkh'])('WalletAccountBtc (%s)', (type) => {
       expect(quotedFee).toBe(BigInt(feeSats))
 
       account.dispose()
+    })
+
+    test('should quote the same fee as the maximum spendable amount with sendMax', async () => {
+      const { fee: quotedFee } = await account.quoteSendTransaction({ to: recipient, sendMax: true, feeRate: 1 })
+
+      const { fee: maxSpendableFee } = await account.getMaxSpendable({ to: recipient, feeRate: 1 })
+
+      expect(quotedFee).toBe(maxSpendableFee)
+    })
+
+    test('should throw if both value and sendMax are set', async () => {
+      const promise = account.quoteSendTransaction({ to: recipient, value: 1_000, sendMax: true, feeRate: 1 })
+
+      await expect(promise).rejects.toThrow(ValueError)
+      await expect(promise).rejects.toThrow('Cannot set both value and sendMax.')
+    })
+
+    test('should throw if neither value nor sendMax is set', async () => {
+      const promise = account.quoteSendTransaction({ to: recipient, feeRate: 1 })
+
+      await expect(promise).rejects.toThrow(ValueError)
+      await expect(promise).rejects.toThrow('value is required unless sendMax is set.')
     })
   })
 
@@ -596,6 +641,20 @@ describe.each(['p2pkh', 'p2wpkh'])('WalletAccountBtc (%s)', (type) => {
       await expect(promise).rejects.toMatchObject({ reason: TransactionErrorReason.INSUFFICIENT_BALANCE })
 
       account.dispose()
+    })
+
+    test('should throw if both value and sendMax are set', async () => {
+      const promise = account.sendTransaction({ to: recipient, value: 1_000, sendMax: true, feeRate: 1 })
+
+      await expect(promise).rejects.toThrow(ValueError)
+      await expect(promise).rejects.toThrow('Cannot set both value and sendMax.')
+    })
+
+    test('should throw if neither value nor sendMax is set', async () => {
+      const promise = account.sendTransaction({ to: recipient, feeRate: 1 })
+
+      await expect(promise).rejects.toThrow(ValueError)
+      await expect(promise).rejects.toThrow('value is required unless sendMax is set.')
     })
   })
 

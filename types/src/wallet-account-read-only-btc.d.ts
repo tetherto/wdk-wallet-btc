@@ -94,10 +94,10 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly impl
      *
      * @param {BtcTransaction} tx - The transaction.
      * @returns {Promise<Omit<TransactionResult, 'hash'>>} The transaction's quotes.
-     * @throws {ValueError} If an address is invalid, or the amount doesn't clear the dust limit.
+     * @throws {ValueError} If both or neither of `value` and `sendMax` are set, an address is invalid, or the amount doesn't clear the dust limit.
      * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
      */
-    quoteSendTransaction({ to, value, feeRate, confirmationTarget }: BtcTransaction): Promise<Omit<TransactionResult, "hash">>;
+    quoteSendTransaction({ to, value, feeRate, confirmationTarget, sendMax }: BtcTransaction): Promise<Omit<TransactionResult, "hash">>;
     /**
      * Quotes the costs of a transfer operation.
      *
@@ -213,6 +213,15 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly impl
      */
     protected _resolveFeeRate(feeRate?: number | bigint, confirmationTarget?: number): Promise<number>;
     /**
+     * Asserts that exactly one of a transaction's `value` and `sendMax` is set.
+     *
+     * @protected
+     * @param {number | bigint} [value] - The transaction's amount.
+     * @param {boolean} [sendMax] - The transaction's `sendMax` option.
+     * @throws {ValueError} If both or neither of `value` and `sendMax` are set.
+     */
+    protected _assertSendMax(value?: number | bigint, sendMax?: boolean): void;
+    /**
      * Creates a bitcoin client from a descriptor, or returns the client as-is if already instantiated.
      *
      * @protected
@@ -262,7 +271,10 @@ export type BtcTransactionDetails = {
      */
     transaction: BtcTransactionReceipt;
 };
-export type BtcTransaction = {
+/**
+ * A transaction that sends a given amount.
+ */
+export type BtcAmountTransaction = {
     /**
      * - The transaction's recipient.
      */
@@ -272,6 +284,10 @@ export type BtcTransaction = {
      */
     value: number | bigint;
     /**
+     * - Must be omitted or false.
+     */
+    sendMax?: false;
+    /**
      * - Optional confirmation target in blocks (default: 1).
      */
     confirmationTarget?: number;
@@ -280,6 +296,32 @@ export type BtcTransaction = {
      */
     feeRate?: number | bigint;
 };
+/**
+ * A transaction that sends the maximum spendable amount, worked out when the transaction is built.
+ */
+export type BtcSendMaxTransaction = {
+    /**
+     * - The transaction's recipient.
+     */
+    to: string;
+    /**
+     * - Send the maximum spendable amount.
+     */
+    sendMax: true;
+    /**
+     * - Can't be combined with `sendMax`.
+     */
+    value?: never;
+    /**
+     * - Optional confirmation target in blocks (default: 1).
+     */
+    confirmationTarget?: number;
+    /**
+     * - Optional fee rate in satoshis per virtual byte. If provided, this value overrides the fee rate estimated from the blockchain (default: undefined).
+     */
+    feeRate?: number | bigint;
+};
+export type BtcTransaction = BtcAmountTransaction | BtcSendMaxTransaction;
 export type BtcClientDescriptor = BtcBlockbookHttpClientDescriptor | BtcElectrumClientDescriptor | BtcElectrumWsClientDescriptor;
 export type BtcBlockbookHttpClientDescriptor = {
     /**

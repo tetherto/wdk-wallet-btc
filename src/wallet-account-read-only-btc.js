@@ -60,12 +60,28 @@ import { planSpend, planSweep } from './primitives/psbt.js'
  */
 
 /**
- * @typedef {Object} BtcTransaction
+ * A transaction that sends a given amount.
+ *
+ * @typedef {Object} BtcAmountTransaction
  * @property {string} to - The transaction's recipient.
  * @property {number | bigint} value - The amount of bitcoins to send to the recipient (in satoshis).
+ * @property {false} [sendMax] - Must be omitted or false.
  * @property {number} [confirmationTarget] - Optional confirmation target in blocks (default: 1).
  * @property {number | bigint} [feeRate] - Optional fee rate in satoshis per virtual byte. If provided, this value overrides the fee rate estimated from the blockchain (default: undefined).
  */
+
+/**
+ * A transaction that sends the maximum spendable amount, worked out when the transaction is built.
+ *
+ * @typedef {Object} BtcSendMaxTransaction
+ * @property {string} to - The transaction's recipient.
+ * @property {true} sendMax - Send the maximum spendable amount.
+ * @property {never} [value] - Can't be combined with `sendMax`.
+ * @property {number} [confirmationTarget] - Optional confirmation target in blocks (default: 1).
+ * @property {number | bigint} [feeRate] - Optional fee rate in satoshis per virtual byte. If provided, this value overrides the fee rate estimated from the blockchain (default: undefined).
+ */
+
+/** @typedef {BtcAmountTransaction | BtcSendMaxTransaction} BtcTransaction */
 
 /**
  * @typedef {BtcBlockbookHttpClientDescriptor | BtcElectrumClientDescriptor | BtcElectrumWsClientDescriptor} BtcClientDescriptor
@@ -240,25 +256,34 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
    *
    * @param {BtcTransaction} tx - The transaction.
    * @returns {Promise<Omit<TransactionResult, 'hash'>>} The transaction's quotes.
-   * @throws {ValueError} If an address is invalid, or the amount doesn't clear the dust limit.
+   * @throws {ValueError} If both or neither of `value` and `sendMax` are set, an address is invalid, or the amount doesn't clear the dust limit.
    * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
    */
-  async quoteSendTransaction ({ to, value, feeRate, confirmationTarget = 1 }) {
+  async quoteSendTransaction ({ to, value, feeRate, confirmationTarget = 1, sendMax }) {
+    this._assertSendMax(value, sendMax)
+
     await this._ensureConnected()
 
     const address = await this.getAddress()
 
     feeRate = await this._resolveFeeRate(feeRate, confirmationTarget)
 
-    value = BigInt(value)
     const chainUtxos = await this._client.listSpendable(address)
-    const { fee } = planSpend({
-      fromAddress: address,
-      targets: [{ address: to, value }],
-      feeRate,
-      network: this._network,
-      chainUtxos
-    })
+    const { fee } = sendMax === true
+      ? planSweep({
+        fromAddress: address,
+        toAddress: to,
+        feeRate,
+        network: this._network,
+        chainUtxos
+      })
+      : planSpend({
+        fromAddress: address,
+        targets: [{ address: to, value: BigInt(value) }],
+        feeRate,
+        network: this._network,
+        chainUtxos
+      })
 
     return { fee: BigInt(fee) }
   }
@@ -591,5 +616,23 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
    */
   async _resolveFeeRate (feeRate, confirmationTarget = 1) {
     return feeRate ? Number(feeRate) : await this._client.estimateFee(confirmationTarget)
+  }
+
+  /**
+   * Asserts that exactly one of a transaction's `value` and `sendMax` is set.
+   *
+   * @protected
+   * @param {number | bigint} [value] - The transaction's amount.
+   * @param {boolean} [sendMax] - The transaction's `sendMax` option.
+   * @throws {ValueError} If both or neither of `value` and `sendMax` are set.
+   */
+  _assertSendMax (value, sendMax) {
+    if (sendMax === true && value !== undefined) {
+      throw new ValueError('Cannot set both value and sendMax.')
+    }
+
+    if (sendMax !== true && value === undefined) {
+      throw new ValueError('value is required unless sendMax is set.')
+    }
   }
 }
