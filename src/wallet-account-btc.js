@@ -211,10 +211,6 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
 
     const { tx } = await this._buildSignedTransaction({ to, value, feeRate, confirmationTarget })
 
-    if (this._config.transactionMaxFee !== undefined && tx.fee > this._config.transactionMaxFee) {
-      throw new MaximumFeeExceededError('Exceeded maximum fee cost for transaction operation.')
-    }
-
     return tx.hex
   }
 
@@ -266,6 +262,10 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
       spentOutpoints = new Set(
         transaction.ins.map((input) => `${Buffer.from(input.hash).reverse().toString('hex')}:${input.index}`)
       )
+
+      if (this._config.transactionMaxFee !== undefined && fee > this._config.transactionMaxFee) {
+        throw new MaximumFeeExceededError('Exceeded maximum fee cost for transaction operation.')
+      }
     } else {
       const { to, value, feeRate, confirmationTarget = 1 } = tx
       const { tx: builtTx, plan } = await this._buildSignedTransaction({ to, value, feeRate, confirmationTarget })
@@ -274,10 +274,6 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
       txid = builtTx.txid
       fee = builtTx.fee
       spentOutpoints = new Set(plan.inputs.map(({ outpoint }) => `${outpoint.txid}:${outpoint.vout}`))
-    }
-
-    if (this._config.transactionMaxFee !== undefined && fee > this._config.transactionMaxFee) {
-      throw new MaximumFeeExceededError('Exceeded maximum fee cost for transaction operation.')
     }
 
     const address = await this.getAddress()
@@ -532,6 +528,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    * @private
    * @param {BtcTransaction} tx - The transaction to build.
    * @returns {Promise<{ tx: { txid: string, hex: string, fee: bigint, vsize: number }, plan: SpendPlan }>} The signed transaction and the spend plan it was built from.
+   * @throws {MaximumFeeExceededError} If the planned fee exceeds the maximum transaction fee option.
    * @throws {ValueError} If the amount doesn't clear the dust limit.
    * @throws {AssertionError} If an input's previous transaction doesn't match what was reported, or the signed size exceeds the planned fee.
    * @throws {InvalidSignerError} If the signer returns an invalid PSBT or a missing or invalid signature, or the signed PSBT can't be finalized or extracted.
@@ -551,6 +548,10 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
       network: this._network,
       chainUtxos
     })
+
+    if (this._config.transactionMaxFee !== undefined && plan.fee > this._config.transactionMaxFee) {
+      throw new MaximumFeeExceededError('Exceeded maximum fee cost for transaction operation.')
+    }
 
     const prevTxs = await this._getTxs(plan.inputs.map(({ outpoint: { txid } }) => txid))
 

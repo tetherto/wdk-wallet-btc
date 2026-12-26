@@ -175,6 +175,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc implement
      * @private
      * @param {BtcTransaction} tx - The transaction to build.
      * @returns {Promise<{ tx: { txid: string, hex: string, fee: bigint, vsize: number }, plan: SpendPlan }>} The signed transaction and the spend plan it was built from.
+     * @throws {MaximumFeeExceededError} If the planned fee exceeds the maximum transaction fee option.
      * @throws {ValueError} If the amount doesn't clear the dust limit.
      * @throws {AssertionError} If an input's previous transaction doesn't match what was reported, or the signed size exceeds the planned fee.
      * @throws {InvalidSignerError} If the signer returns an invalid PSBT or a missing or invalid signature, or the signed PSBT can't be finalized or extracted.
