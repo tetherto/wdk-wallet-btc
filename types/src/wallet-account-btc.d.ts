@@ -91,23 +91,23 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc implement
      * Quotes the costs of a send transaction operation.
      *
      * @param {BtcTransaction | string} tx - The transaction, or a signed raw transaction as a hex string.
-     * @returns {Promise<Omit<TransactionResult, 'hash'>>} The transaction's quotes.
+     * @returns {Promise<Omit<BtcTransactionResult, 'hash'>>} The transaction's quotes.
      * @throws {ValueError} If both or neither of `value` and `sendMax` are set, or the amount doesn't clear the dust limit.
      * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
      */
-    quoteSendTransaction(tx: BtcTransaction | string): Promise<Omit<TransactionResult, "hash">>;
+    quoteSendTransaction(tx: BtcTransaction | string): Promise<Omit<BtcTransactionResult, "hash">>;
     /**
      * Sends a transaction.
      *
      * @param {BtcTransaction | string} tx - The transaction, or a signed raw transaction as a hex string.
      * @param {number} [timeoutMs] - Maximum milliseconds to poll for spent inputs to disappear from unspent outputs after broadcast.
-     * @returns {Promise<TransactionResult>} The transaction's result.
+     * @returns {Promise<BtcTransactionResult>} The transaction's result.
      * @throws {MaximumFeeExceededError} If the transaction's cost exceeds the maximum transaction fee option.
      * @throws {ValueError} If both or neither of `value` and `sendMax` are set, or the amount doesn't clear the dust limit.
      * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
      * @throws {DisposalError} If the account, or the externally supplied signer it uses, has been disposed.
      */
-    sendTransaction(tx: BtcTransaction | string, timeoutMs?: number): Promise<TransactionResult>;
+    sendTransaction(tx: BtcTransaction | string, timeoutMs?: number): Promise<BtcTransactionResult>;
     /**
      * Transfers a token to another address.
      *
@@ -187,10 +187,10 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc implement
 }
 export type IWalletAccount<TSignedTransaction> = import("@tetherto/wdk-wallet").IWalletAccount<TSignedTransaction>;
 export type KeyPair = import("@tetherto/wdk-wallet").KeyPair;
-export type TransactionResult = import("@tetherto/wdk-wallet").TransactionResult;
 export type TransferOptions = import("@tetherto/wdk-wallet").TransferOptions;
 export type TransferResult = import("@tetherto/wdk-wallet").TransferResult;
 export type BtcTransaction = import("./wallet-account-read-only-btc.js").BtcTransaction;
+export type BtcTransactionResult = import("./wallet-account-read-only-btc.js").BtcTransactionResult;
 export type BtcWalletConfig = import("./wallet-account-read-only-btc.js").BtcWalletConfig;
 export type Utxo = import("./primitives/index.js").Utxo;
 export type SpendPlan = import("./primitives/index.js").SpendPlan;

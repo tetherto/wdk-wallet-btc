@@ -381,3 +381,17 @@ export function getSignedTransactionFee (transaction, prevTxs) {
 
   return totalInput - totalOutput
 }
+
+/**
+ * Sums the outputs that pay none of the sender's own scripts: the amount a transaction sends to others,
+ * excluding its change and fee.
+ *
+ * @param {{ script: Uint8Array, value: bigint }[]} outputs - The transaction's outputs.
+ * @param {Uint8Array[]} ownScripts - The scriptPubKeys of the sender's own addresses.
+ * @returns {bigint} The amount sent (in satoshis).
+ */
+export function getSentAmount (outputs, ownScripts) {
+  return outputs
+    .filter(({ script }) => !ownScripts.some((ownScript) => compare(script, ownScript) === 0))
+    .reduce((sum, { value }) => sum + BigInt(value), 0n)
+}

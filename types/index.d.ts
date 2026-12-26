@@ -17,6 +17,7 @@ export type BtcAmountTransaction = import("./src/wallet-account-read-only-btc.js
 export type BtcSendMaxTransaction = import("./src/wallet-account-read-only-btc.js").BtcSendMaxTransaction;
 export type BtcTransactionDetails = import("./src/wallet-account-read-only-btc.js").BtcTransactionDetails;
 export type BtcWalletConfig = import("./src/wallet-account-read-only-btc.js").BtcWalletConfig;
+export type BtcTransactionResult = import("./src/wallet-account-read-only-btc.js").BtcTransactionResult;
 export type BtcMaxSpendableResult = import("./src/wallet-account-read-only-btc.js").BtcMaxSpendableResult;
 export type BtcTransfer = import("./src/wallet-account-btc.js").BtcTransfer;
 export type SignerOptions = import("./src/wallet-account-btc.js").SignerOptions;

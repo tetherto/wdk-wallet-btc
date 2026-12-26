@@ -30,6 +30,7 @@
 /** @typedef {import('./src/wallet-account-read-only-btc.js').BtcSendMaxTransaction} BtcSendMaxTransaction */
 /** @typedef {import('./src/wallet-account-read-only-btc.js').BtcTransactionDetails} BtcTransactionDetails */
 /** @typedef {import('./src/wallet-account-read-only-btc.js').BtcWalletConfig} BtcWalletConfig */
+/** @typedef {import('./src/wallet-account-read-only-btc.js').BtcTransactionResult} BtcTransactionResult */
 /** @typedef {import('./src/wallet-account-read-only-btc.js').BtcMaxSpendableResult} BtcMaxSpendableResult */
 /** @typedef {import('./src/wallet-account-btc.js').BtcTransfer} BtcTransfer */
 /** @typedef {import('./src/wallet-account-btc.js').SignerOptions} SignerOptions */

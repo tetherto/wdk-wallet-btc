@@ -344,12 +344,13 @@ describe.each(['p2pkh', 'p2wpkh'])('WalletAccountBtc (%s)', (type) => {
       account.dispose()
     })
 
-    test('should quote the same fee as the maximum spendable amount with sendMax', async () => {
-      const { fee: quotedFee } = await account.quoteSendTransaction({ to: recipient, sendMax: true, feeRate: 1 })
+    test('should quote the same fee and amount as the maximum spendable amount with sendMax', async () => {
+      const { fee: quotedFee, amount: quotedAmount } = await account.quoteSendTransaction({ to: recipient, sendMax: true, feeRate: 1 })
 
-      const { fee: maxSpendableFee } = await account.getMaxSpendable({ to: recipient, feeRate: 1 })
+      const { fee: maxSpendableFee, amount: maxSpendableAmount } = await account.getMaxSpendable({ to: recipient, feeRate: 1 })
 
       expect(quotedFee).toBe(maxSpendableFee)
+      expect(quotedAmount).toBe(maxSpendableAmount)
     })
 
     test('should throw if both value and sendMax are set', async () => {
@@ -371,9 +372,11 @@ describe.each(['p2pkh', 'p2wpkh'])('WalletAccountBtc (%s)', (type) => {
     test('should successfully send a transaction', async () => {
       const TRANSACTION = { to: recipient, value: 1_000, feeRate: 1 }
 
-      const { hash, fee } = await account.sendTransaction(TRANSACTION)
+      const { hash, fee, amount: sentAmount } = await account.sendTransaction(TRANSACTION)
 
       await waiter.mine()
+
+      expect(sentAmount).toBe(BigInt(TRANSACTION.value))
 
       const transaction = bitcoin.getTransaction(hash)
       expect(transaction.txid).toBe(hash)

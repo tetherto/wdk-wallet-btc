@@ -28,7 +28,8 @@ import { bitcoinMessage } from './crypto-engine.js'
 import { assertNoBipOption, resolveNetwork } from './primitives/index.js'
 
 import { BlockbookClient, ElectrumTcp, ElectrumSsl, ElectrumTls, ElectrumWs } from './transports/index.js'
-import { planSpend, planSweep } from './primitives/psbt.js'
+import { getAddressScript } from './primitives/descriptor.js'
+import { getSentAmount, planSpend, planSweep } from './primitives/psbt.js'
 
 /** @typedef {import('./transports/index.js').MempoolElectrumConfig} MempoolElectrumConfig */
 /** @typedef {import('./transports/index.js').MempoolElectrumClient} MempoolElectrumClient */
@@ -112,6 +113,19 @@ import { planSpend, planSweep } from './primitives/psbt.js'
  * @property {ScriptType} [type] - The script type of the account's address: "p2pkh" (BIP-44) or "p2wpkh" (native SegWit, BIP-84) (default: "p2wpkh"). Wallet classes pass it to the signers they construct.
  * @property {number} [retries] - The number of retries in the failover mechanism.
  * @property {number | bigint} [transactionMaxFee] - The maximum fee amount for sendTransaction and signTransaction operations.
+ */
+
+/**
+ * The amount a send transaction pays to others.
+ *
+ * @typedef {Object} BtcSentAmount
+ * @property {bigint} amount - The total paid to addresses other than the account's own, excluding change and fee, in satoshis.
+ */
+
+/**
+ * A send transaction's result, together with the amount it sent.
+ *
+ * @typedef {TransactionResult & BtcSentAmount} BtcTransactionResult
  */
 
 /**
@@ -255,7 +269,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
    * Quotes the costs of a send transaction operation.
    *
    * @param {BtcTransaction} tx - The transaction.
-   * @returns {Promise<Omit<TransactionResult, 'hash'>>} The transaction's quotes.
+   * @returns {Promise<Omit<BtcTransactionResult, 'hash'>>} The transaction's quotes.
    * @throws {ValueError} If both or neither of `value` and `sendMax` are set, an address is invalid, or the amount doesn't clear the dust limit.
    * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
    */
@@ -269,7 +283,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
     feeRate = await this._resolveFeeRate(feeRate, confirmationTarget)
 
     const chainUtxos = await this._client.listSpendable(address)
-    const { fee } = sendMax === true
+    const plan = sendMax === true
       ? planSweep({
         fromAddress: address,
         toAddress: to,
@@ -285,7 +299,12 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
         chainUtxos
       })
 
-    return { fee: BigInt(fee) }
+    const amount = getSentAmount(
+      plan.outputs.map((output) => ({ script: getAddressScript(output.address, this._network), value: output.value })),
+      [getAddressScript(address, this._network)]
+    )
+
+    return { fee: BigInt(plan.fee), amount }
   }
 
   /**

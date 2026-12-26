@@ -108,6 +108,18 @@ export function verifyUtxos(utxos: Utxo[], prevTxs: {
 export function getSignedTransactionFee(transaction: Transaction, prevTxs: {
     [txId: string]: string;
 }): bigint;
+/**
+ * Sums the outputs that pay none of the sender's own scripts: the amount a transaction sends to others,
+ * excluding its change and fee.
+ *
+ * @param {{ script: Uint8Array, value: bigint }[]} outputs - The transaction's outputs.
+ * @param {Uint8Array[]} ownScripts - The scriptPubKeys of the sender's own addresses.
+ * @returns {bigint} The amount sent (in satoshis).
+ */
+export function getSentAmount(outputs: {
+    script: Uint8Array;
+    value: bigint;
+}[], ownScripts: Uint8Array[]): bigint;
 export type Utxo = import("./index.js").Utxo;
 export type ChainUtxo = import("./index.js").ChainUtxo;
 export type SpendPlan = import("./index.js").SpendPlan;

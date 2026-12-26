@@ -9,7 +9,7 @@ import { AssertionError, TransactionError, TransactionErrorReason, ValueError } 
 import { Output } from '../../src/crypto-engine.js'
 import { getAddressDescriptor } from '../../src/primitives/descriptor.js'
 import { MAX_STANDARD_TX_VSIZE, getDustLimit } from '../../src/primitives/dust.js'
-import { buildPsbt, getSignedTransactionFee, planSpend, planSweep } from '../../src/primitives/psbt.js'
+import { buildPsbt, getSentAmount, getSignedTransactionFee, planSpend, planSweep } from '../../src/primitives/psbt.js'
 
 import { createPrevTx, sweepFee } from '../helpers/utils.js'
 
@@ -698,5 +698,26 @@ describe.each([
     for (const input of inputs) {
       expect(input.sighashType).toBe(sighashType)
     }
+  })
+})
+
+describe('getSentAmount', () => {
+  const script = (address) => btcAddress.toOutputScript(address, network)
+
+  test('should exclude the outputs paying any of the sender\'s own scripts', () => {
+    const outputs = [
+      { script: script(TO), value: 50_000n },
+      { script: script(ADDRESSES.p2tr), value: 20_000n },
+      { script: script(FROM), value: 10_000n },
+      { script: script(ADDRESSES.p2pkh), value: 5_000n }
+    ]
+
+    expect(getSentAmount(outputs, [script(FROM), script(ADDRESSES.p2pkh)])).toBe(70_000n)
+  })
+
+  test('should return zero for a transaction that only pays the sender', () => {
+    const outputs = [{ script: script(FROM), value: 99_000n }]
+
+    expect(getSentAmount(outputs, [script(FROM)])).toBe(0n)
   })
 })

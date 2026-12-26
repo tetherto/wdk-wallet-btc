@@ -93,11 +93,11 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly impl
      * Quotes the costs of a send transaction operation.
      *
      * @param {BtcTransaction} tx - The transaction.
-     * @returns {Promise<Omit<TransactionResult, 'hash'>>} The transaction's quotes.
+     * @returns {Promise<Omit<BtcTransactionResult, 'hash'>>} The transaction's quotes.
      * @throws {ValueError} If both or neither of `value` and `sendMax` are set, an address is invalid, or the amount doesn't clear the dust limit.
      * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
      */
-    quoteSendTransaction({ to, value, feeRate, confirmationTarget, sendMax }: BtcTransaction): Promise<Omit<TransactionResult, "hash">>;
+    quoteSendTransaction({ to, value, feeRate, confirmationTarget, sendMax }: BtcTransaction): Promise<Omit<BtcTransactionResult, "hash">>;
     /**
      * Quotes the costs of a transfer operation.
      *
@@ -375,6 +375,19 @@ export type BtcWalletConfig = {
      */
     transactionMaxFee?: number | bigint;
 };
+/**
+ * The amount a send transaction pays to others.
+ */
+export type BtcSentAmount = {
+    /**
+     * - The total paid to addresses other than the account's own, excluding change and fee, in satoshis.
+     */
+    amount: bigint;
+};
+/**
+ * A send transaction's result, together with the amount it sent.
+ */
+export type BtcTransactionResult = TransactionResult & BtcSentAmount;
 export type BtcMaxSpendableResult = {
     /**
      * - The maximum spendable amount in satoshis.

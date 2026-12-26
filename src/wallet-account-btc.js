@@ -23,16 +23,17 @@ import SeedSignerBtc from './signers/seed-signer-btc.js'
 import WalletAccountReadOnlyBtc from './wallet-account-read-only-btc.js'
 import { compare, toHex } from 'uint8array-tools'
 import { BIP32, ecc } from './crypto-engine.js'
-import { buildPsbt, getSignedTransactionFee, planSpend, planSweep } from './primitives/psbt.js'
+import { getAddressScript } from './primitives/descriptor.js'
+import { buildPsbt, getSentAmount, getSignedTransactionFee, planSpend, planSweep } from './primitives/psbt.js'
 
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccount} IWalletAccount */
 
 /** @typedef {import('@tetherto/wdk-wallet').KeyPair} KeyPair */
-/** @typedef {import('@tetherto/wdk-wallet').TransactionResult} TransactionResult */
 /** @typedef {import('@tetherto/wdk-wallet').TransferOptions} TransferOptions */
 /** @typedef {import('@tetherto/wdk-wallet').TransferResult} TransferResult */
 
 /** @typedef {import('./wallet-account-read-only-btc.js').BtcTransaction} BtcTransaction */
+/** @typedef {import('./wallet-account-read-only-btc.js').BtcTransactionResult} BtcTransactionResult */
 /** @typedef {import('./wallet-account-read-only-btc.js').BtcWalletConfig} BtcWalletConfig */
 
 /** @typedef {import('./primitives/index.js').Utxo} Utxo */
@@ -220,7 +221,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    * Quotes the costs of a send transaction operation.
    *
    * @param {BtcTransaction | string} tx - The transaction, or a signed raw transaction as a hex string.
-   * @returns {Promise<Omit<TransactionResult, 'hash'>>} The transaction's quotes.
+   * @returns {Promise<Omit<BtcTransactionResult, 'hash'>>} The transaction's quotes.
    * @throws {ValueError} If both or neither of `value` and `sendMax` are set, or the amount doesn't clear the dust limit.
    * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
    */
@@ -230,8 +231,9 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
 
       const transaction = Transaction.fromHex(tx)
       const fee = await this._getSignedTransactionFee(transaction)
+      const amount = getSentAmount(transaction.outs, [getAddressScript(await this.getAddress(), this._network)])
 
-      return { fee }
+      return { fee, amount }
     }
 
     return await super.quoteSendTransaction(tx)
@@ -242,7 +244,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    *
    * @param {BtcTransaction | string} tx - The transaction, or a signed raw transaction as a hex string.
    * @param {number} [timeoutMs] - Maximum milliseconds to poll for spent inputs to disappear from unspent outputs after broadcast.
-   * @returns {Promise<TransactionResult>} The transaction's result.
+   * @returns {Promise<BtcTransactionResult>} The transaction's result.
    * @throws {MaximumFeeExceededError} If the transaction's cost exceeds the maximum transaction fee option.
    * @throws {ValueError} If both or neither of `value` and `sendMax` are set, or the amount doesn't clear the dust limit.
    * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
@@ -253,7 +255,10 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
 
     await this._ensureConnected()
 
-    let hex, txid, fee, spentOutpoints
+    const address = await this.getAddress()
+    const ownScripts = [getAddressScript(address, this._network)]
+
+    let hex, txid, fee, amount, spentOutpoints
 
     if (typeof tx === 'string') {
       const transaction = Transaction.fromHex(tx)
@@ -261,6 +266,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
       hex = tx
       txid = transaction.getId()
       fee = await this._getSignedTransactionFee(transaction)
+      amount = getSentAmount(transaction.outs, ownScripts)
       spentOutpoints = new Set(
         transaction.ins.map((input) => `${Buffer.from(input.hash).reverse().toString('hex')}:${input.index}`)
       )
@@ -278,10 +284,13 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
       hex = builtTx.hex
       txid = builtTx.txid
       fee = builtTx.fee
+      amount = getSentAmount(
+        plan.outputs.map((output) => ({ script: getAddressScript(output.address, this._network), value: output.value })),
+        ownScripts
+      )
       spentOutpoints = new Set(plan.inputs.map(({ outpoint }) => `${outpoint.txid}:${outpoint.vout}`))
     }
 
-    const address = await this.getAddress()
     let retries = Math.ceil(timeoutMs / POLLING_INTERVAL)
 
     await this._client.broadcast(hex)
@@ -298,7 +307,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
       if (!hasSpentOutpoints) break
     }
 
-    return { hash: txid, fee }
+    return { hash: txid, fee, amount }
   }
 
   /**
