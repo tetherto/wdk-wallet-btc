@@ -251,7 +251,9 @@ export function planSweep ({ fromAddress, toAddress, feeRate, network, chainUtxo
 
 /**
  * Builds an unsigned PSBT from a spend plan, after verifying its inputs against their
- * previous transactions. Inputs and change outputs carry their key origin when one is given.
+ * previous transactions. Every input carries its full previous transaction, segwit ones too,
+ * because some signers require it to verify input amounts (BIP-174). Inputs and change outputs
+ * carry their key origin when one is given.
  *
  * @param {Object} param
  * @param {SpendPlan} param.plan
@@ -278,14 +280,12 @@ export function buildPsbt ({ plan, network, prevTxs, keyOrigins = {}, sighashTyp
       hash: input.outpoint.txid,
       index: input.outpoint.vout,
       sighashType,
+      nonWitnessUtxo: fromHex(prevTxs[input.outpoint.txid]),
       ...getBip32Derivation(input.address)
     }
 
     if (input.scriptType === 'p2pkh') {
-      psbt.addInput({
-        ...baseInput,
-        nonWitnessUtxo: fromHex(prevTxs[input.outpoint.txid])
-      })
+      psbt.addInput(baseInput)
     } else {
       psbt.addInput({
         ...baseInput,

@@ -569,6 +569,37 @@ describe('buildPsbt key origins', () => {
   })
 })
 
+describe('buildPsbt previous transactions', () => {
+  const FROM_LEGACY = ADDRESSES.p2pkh
+
+  const PREV_TXS = {}
+
+  function input (address, scriptType, index) {
+    const script = btcAddress.toOutputScript(address, network)
+    const { txid, hex } = createPrevTx({ script, value: 100_000n, index })
+
+    PREV_TXS[txid] = hex
+
+    return { outpoint: { txid, vout: 0 }, value: 100_000n, height: 100, script, address, scriptType }
+  }
+
+  const PLAN = {
+    inputs: [input(FROM_LEGACY, 'p2pkh', 1), input(FROM, 'p2wpkh', 2)],
+    outputs: [{ address: TO, value: 199_000n }],
+    fee: 1_000n,
+    feeRate: 1,
+    vsize: 200
+  }
+
+  test('should attach the full previous transaction to every input, segwit ones included', () => {
+    const { inputs } = buildPsbt({ plan: PLAN, network, prevTxs: PREV_TXS }).data
+
+    PLAN.inputs.forEach(({ outpoint: { txid } }, i) => {
+      expect(Buffer.from(inputs[i].nonWitnessUtxo).toString('hex')).toBe(PREV_TXS[txid])
+    })
+  })
+})
+
 describe('getSignedTransactionFee', () => {
   const spend = new Transaction()
   spend.addInput(Buffer.alloc(32, 1), 0)
