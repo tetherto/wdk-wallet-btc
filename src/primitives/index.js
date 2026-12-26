@@ -15,6 +15,9 @@
 
 import { ValueError } from '@tetherto/wdk-wallet'
 
+// eslint-disable-next-line camelcase
+import { sodium_memzero } from 'sodium-universal'
+
 /**
  * The type of script an output locks to. Signers use it for address encoding and message signing only, not PSBT signing.
  *
@@ -242,4 +245,41 @@ export function getBtcDerivationPathPrefix (config = {}) {
   const { purpose } = SCRIPT_TYPES[resolveType(config.type)]
   const { coinType } = NETWORKS[resolveNetwork(config.network)]
   return `${purpose}'/${coinType}'`
+}
+
+/**
+ * Derives a child node along a BIP-32 path, zeroing every intermediate node's private key and chain code once its child exists.
+ *
+ * The given node is never zeroed, and the returned node is the caller's to dispose.
+ *
+ * The path is validated with {@link parsePath}, similar to `bip32`'s `derivePath` validation.
+ *
+ * Only the nodes' own buffers are wiped: transient copies made inside `bip32`'s `derive` (e.g. the HMAC output and tweak) are out of reach.
+ *
+ * @internal
+ * @param {import('bip32').BIP32Interface} node - The node to derive from.
+ * @param {string} path - The derivation path, absolute ("m/84'/0'/0'") or relative ("0'/0/1").
+ * @returns {import('bip32').BIP32Interface} The derived node.
+ * @throws {ValueError} If the path is invalid.
+ */
+export function deriveAndScrub (node, path) {
+  let current = node
+  try {
+    for (const { index, hardened } of parsePath(path).segments) {
+      const next = hardened ? current.deriveHardened(index) : current.derive(index)
+      if (current !== node) {
+        sodium_memzero(current.privateKey)
+        sodium_memzero(current.chainCode)
+      }
+      current = next
+    }
+  } catch (error) {
+    if (current !== node) {
+      sodium_memzero(current.privateKey)
+      sodium_memzero(current.chainCode)
+    }
+    throw error
+  }
+
+  return current
 }

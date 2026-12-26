@@ -23,7 +23,7 @@ import * as bip39 from 'bip39'
 import { sodium_memzero } from 'sodium-universal'
 
 import { BIP32 } from '../crypto-engine.js'
-import { assertPathMatchesConfig, getBtcDerivationPathPrefix, parsePath, resolveNetwork, resolveType } from '../primitives/index.js'
+import { assertPathMatchesConfig, deriveAndScrub, getBtcDerivationPathPrefix, parsePath, resolveNetwork, resolveType } from '../primitives/index.js'
 import {
   getAddressFromPublicKey,
   signMessage,
@@ -135,12 +135,12 @@ export default class SeedSignerBtc {
     if (ownsSeed) {
       sodium_memzero(seed)
     }
-    // derivePath rejects the bare "m" path; the root itself is the account in that case. Scrub
-    // the master key whenever the signer sits below it, including when derivation throws, so no
-    // signer (or failed construction) keeps the root alive.
+    // The bare "m" path returns the root itself as the account. Scrub the master key whenever the
+    // signer sits below it, including when derivation throws, so no signer (or failed
+    // construction) keeps the root alive.
     let account
     try {
-      account = path === 'm' ? root : root.derivePath(path)
+      account = deriveAndScrub(root, path)
     } finally {
       if (account !== root) {
         sodium_memzero(root.privateKey)
@@ -267,7 +267,7 @@ export default class SeedSignerBtc {
 
     const signer = Object.create(SeedSignerBtc.prototype)
     const path = this._path === '/' ? `/${relPath}` : `${this._path}/${relPath}`
-    SeedSignerBtc._init(signer, this._account.derivePath(relPath), this._config, path, this._masterFingerprint)
+    SeedSignerBtc._init(signer, deriveAndScrub(this._account, relPath), this._config, path, this._masterFingerprint)
     return signer
   }
 
