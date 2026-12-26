@@ -284,8 +284,13 @@ export default class SeedSignerBtc {
    * Returns the extended public key of the signer's node (xpub on mainnet, tpub on testnet and regtest).
    *
    * @returns {Promise<string>} The extended public key in base58 format.
+   * @throws {DisposalError} If the signer has been disposed.
    */
   async getExtendedPublicKey () {
+    if (!this._account) {
+      throw new DisposalError('The signer has been disposed.')
+    }
+
     return this._account.neutered().toBase58()
   }
 

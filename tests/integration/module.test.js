@@ -215,6 +215,25 @@ describe.each(['p2pkh', 'p2wpkh'])('@wdk/wallet-btc (%s)', (type) => {
     expect(Math.round(transaction.details[0].amount * 1e+8)).toBe(Number(TRANSACTION.value))
   })
 
+  test('should sign a transaction with change that Core accepts to its mempool at the quoted fee', async () => {
+    const account0 = await wallet.getAccount(2)
+    const account1 = await wallet.getAccount(3)
+    const TRANSACTION = {
+      to: await account1.getAddress(),
+      value: 1_000n,
+      feeRate: 1
+    }
+
+    const signedHex = await account0.signTransaction(TRANSACTION)
+    const { fee } = await account0.quoteSendTransaction(signedHex)
+
+    const verdict = bitcoin.testMempoolAccept(signedHex)
+
+    expect(verdict.allowed).toBe(true)
+    expect(Math.round(verdict.fees.base * 1e+8)).toBe(Number(fee))
+    expect(bitcoin.decodeRawTransaction(signedHex).vout).toHaveLength(2)
+  })
+
   test('should sign a transaction and quote the resulting signed raw transaction hex without broadcasting', async () => {
     const account0 = await wallet.getAccount(2)
     const account1 = await wallet.getAccount(3)
@@ -259,6 +278,11 @@ describe.each(['p2pkh', 'p2wpkh'])('@wdk/wallet-btc (%s)', (type) => {
   test('should dispose the wallet and erase the private keys of the accounts', async () => {
     const account0 = await wallet.getAccount(2)
     const account1 = await wallet.getAccount(3)
+
+    // The max spendable test sweeps account 0's whole balance, leaving it with no UTXOs. Fund it again so
+    // sending fails because of the disposed wallet, not because the account is empty.
+    bitcoin.sendToAddress(await account0.getAddress(), 0.01)
+    await waiter.mine()
 
     wallet.dispose()
 

@@ -82,32 +82,32 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc implement
      * @param {BtcTransaction} tx - The transaction to sign.
      * @returns {Promise<string>} The signed raw transaction as a hex string.
      * @throws {MaximumFeeExceededError} If the transaction's cost exceeds the maximum transaction fee option.
-     * @throws {ValueError} If the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
+     * @throws {ValueError} If both or neither of `value` and `sendMax` are set, or the amount doesn't clear the dust limit.
      * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
      * @throws {DisposalError} If the account, or the externally supplied signer it uses, has been disposed.
      */
-    signTransaction({ to, value, feeRate, confirmationTarget }: BtcTransaction): Promise<string>;
+    signTransaction({ to, value, feeRate, confirmationTarget, sendMax }: BtcTransaction): Promise<string>;
     /**
      * Quotes the costs of a send transaction operation.
      *
      * @param {BtcTransaction | string} tx - The transaction, or a signed raw transaction as a hex string.
-     * @returns {Promise<Omit<TransactionResult, 'hash'>>} The transaction's quotes.
-     * @throws {ValueError} If the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
+     * @returns {Promise<Omit<BtcTransactionResult, 'hash'>>} The transaction's quotes.
+     * @throws {ValueError} If both or neither of `value` and `sendMax` are set, or the amount doesn't clear the dust limit.
      * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
      */
-    quoteSendTransaction(tx: BtcTransaction | string): Promise<Omit<TransactionResult, "hash">>;
+    quoteSendTransaction(tx: BtcTransaction | string): Promise<Omit<BtcTransactionResult, "hash">>;
     /**
      * Sends a transaction.
      *
      * @param {BtcTransaction | string} tx - The transaction, or a signed raw transaction as a hex string.
      * @param {number} [timeoutMs] - Maximum milliseconds to poll for spent inputs to disappear from unspent outputs after broadcast.
-     * @returns {Promise<TransactionResult>} The transaction's result.
+     * @returns {Promise<BtcTransactionResult>} The transaction's result.
      * @throws {MaximumFeeExceededError} If the transaction's cost exceeds the maximum transaction fee option.
-     * @throws {ValueError} If the amount doesn't clear the dust limit, or the spend requires more inputs than allowed.
+     * @throws {ValueError} If both or neither of `value` and `sendMax` are set, or the amount doesn't clear the dust limit.
      * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
      * @throws {DisposalError} If the account, or the externally supplied signer it uses, has been disposed.
      */
-    sendTransaction(tx: BtcTransaction | string, timeoutMs?: number): Promise<TransactionResult>;
+    sendTransaction(tx: BtcTransaction | string, timeoutMs?: number): Promise<BtcTransactionResult>;
     /**
      * Transfers a token to another address.
      *
@@ -163,33 +163,38 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc implement
      */
     private _getSignedTransactionFee;
     /**
-     * Verifies each legacy (BIP-44/P2PKH) input's real previous output — fetched from the
-     * blockchain — matches what spend planning assumed, rather than trusting the client's
-     * `listUnspent` report as-is.
+     * Returns the key origins of the account's addresses, if the signer can provide them.
      *
      * @private
-     * @param {Utxo[]} utxos - The selected unspent outputs.
-     * @param {(txid: string) => Promise<string>} getPrevTxHex - Resolves a txid to its raw hex, cached.
-     * @throws {AssertionError} If a previous transaction's id, script, or value doesn't match what was reported.
+     * @returns {Promise<{ [address: string]: KeyOrigin }>} The key origins by address, empty if the signer has no master fingerprint or derivation path, or can't provide its extended public key.
      */
-    private _verifyLegacyUtxos;
+    private _getKeyOrigins;
     /**
+     * Plans, builds, signs and finalizes a send transaction.
+     *
+     * With `sendMax`, the account's funds are swept to the recipient (as `planSweep` selects them) and `value` is ignored.
+     *
      * @private
-     * @param {SpendPlan} plan - The spend plan.
+     * @param {BtcTransaction} tx - The transaction to build.
+     * @returns {Promise<{ tx: { txid: string, hex: string, fee: bigint, vsize: number }, plan: SpendPlan }>} The signed transaction and the spend plan it was built from.
+     * @throws {MaximumFeeExceededError} If the planned fee exceeds the maximum transaction fee option.
+     * @throws {ValueError} If the amount doesn't clear the dust limit.
+     * @throws {AssertionError} If an input's previous transaction doesn't match what was reported, or the signed size exceeds the planned fee.
+     * @throws {InvalidSignerError} If the signer returns an invalid PSBT or a missing or invalid signature, or the signed PSBT can't be finalized or extracted.
+     * @throws {TransactionError} If the account has no unspent outputs, or its balance doesn't cover the amount and its fees.
      */
-    private _getRawTransaction;
-    /** @private */
     private _buildSignedTransaction;
 }
 export type IWalletAccount<TSignedTransaction> = import("@tetherto/wdk-wallet").IWalletAccount<TSignedTransaction>;
 export type KeyPair = import("@tetherto/wdk-wallet").KeyPair;
-export type TransactionResult = import("@tetherto/wdk-wallet").TransactionResult;
 export type TransferOptions = import("@tetherto/wdk-wallet").TransferOptions;
 export type TransferResult = import("@tetherto/wdk-wallet").TransferResult;
 export type BtcTransaction = import("./wallet-account-read-only-btc.js").BtcTransaction;
+export type BtcTransactionResult = import("./wallet-account-read-only-btc.js").BtcTransactionResult;
 export type BtcWalletConfig = import("./wallet-account-read-only-btc.js").BtcWalletConfig;
 export type Utxo = import("./primitives/index.js").Utxo;
 export type SpendPlan = import("./primitives/index.js").SpendPlan;
+export type KeyOrigin = import("./primitives/index.js").KeyOrigin;
 export type ISignerBtc = import("./signers/signer-btc.js").ISignerBtc;
 export type BtcSignerConfig = import("./signers/signer-btc.js").BtcSignerConfig;
 export type SignerOptions = {
