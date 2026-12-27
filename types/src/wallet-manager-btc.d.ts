@@ -119,7 +119,8 @@ export default class WalletManagerBtc extends WalletManager<ISignerBtc> {
      * Disposes the wallet accounts, erasing their private keys from memory, and the default signer if the manager
      * created it from a seed, and closes all internal connections. Signers you supplied are never disposed, so an
      * account created directly on one with getAccount(signerName) keeps its key. The seed you passed in is never wiped
-     * (a seed phrase string stays in memory until it is garbage collected).
+     * (a seed phrase string stays in memory until it is garbage collected). Calling it again once disposed has no
+     * effect.
      */
     dispose(): void;
 }
