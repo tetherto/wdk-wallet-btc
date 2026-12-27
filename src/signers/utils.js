@@ -17,6 +17,7 @@ import { toBase64, toHex } from 'uint8array-tools'
 
 import { Output, bitcoinMessage } from '../crypto-engine.js'
 import { getDescriptor } from '../primitives/descriptor.js'
+import { NoInputsSignedError } from './errors.js'
 
 /** @typedef {import('bitcoinjs-lib').Network} Network */
 /** @typedef {import('bitcoinjs-lib').Psbt} Psbt */
@@ -36,13 +37,19 @@ import { getDescriptor } from '../primitives/descriptor.js'
  * @param {Psbt} psbtInstance - The PSBT instance to sign (mutated in place).
  * @param {SignerLike} account - A leaf signer exposing `publicKey` and a `sign` method (e.g. an ECPair or a BIP32 node).
  * @returns {string} The (partially) signed PSBT in base64 format.
- * @throws {Error} If the signer cannot sign any input of the PSBT.
+ * @throws {NoInputsSignedError} If the signer signs none of the PSBT's inputs.
  */
 export function signPsbtWithKey (psbtInstance, account) {
   const pubkey = account && account.publicKey
-  if (!pubkey) return psbtInstance.toBase64()
+  if (!pubkey) throw new NoInputsSignedError('The signer has no key to sign with.')
 
-  psbtInstance.signAllInputs(account)
+  try {
+    psbtInstance.signAllInputs(account)
+  } catch (error) {
+    if (error.message !== 'No inputs were signed') throw error
+
+    throw new NoInputsSignedError('The signer signed none of the PSBT\'s inputs.', { cause: error })
+  }
 
   return psbtInstance.toBase64()
 }

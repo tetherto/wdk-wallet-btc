@@ -10,7 +10,7 @@
  * @param {Psbt} psbtInstance - The PSBT instance to sign (mutated in place).
  * @param {SignerLike} account - A leaf signer exposing `publicKey` and a `sign` method (e.g. an ECPair or a BIP32 node).
  * @returns {string} The (partially) signed PSBT in base64 format.
- * @throws {Error} If the signer cannot sign any input of the PSBT.
+ * @throws {NoInputsSignedError} If the signer signs none of the PSBT's inputs.
  */
 export function signPsbtWithKey(psbtInstance: Psbt, account: SignerLike): string;
 /**

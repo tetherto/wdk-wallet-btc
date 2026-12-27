@@ -16,6 +16,7 @@
 import { ISigner, NotImplementedError } from '@tetherto/wdk-wallet'
 
 /** @typedef {import('bitcoinjs-lib').Psbt} Psbt */
+/** @typedef {import('./errors.js').NoInputsSignedError} NoInputsSignedError */
 /** @typedef {import('@tetherto/wdk-wallet').UnsupportedOperationError} UnsupportedOperationError */
 
 /** @typedef {import('../primitives/index.js').ScriptType} ScriptType */
@@ -86,7 +87,7 @@ export class ISignerBtc extends ISigner {
    *
    * @param {Psbt | string} psbt - The PSBT instance or base64 string.
    * @returns {Promise<string>} The (partially) signed PSBT in base64 format.
-   * @throws {Error} If the signer cannot sign any input of the PSBT.
+   * @throws {NoInputsSignedError} If the signer signs none of the PSBT's inputs.
    */
   async signPsbt (psbt) {
     throw new NotImplementedError('signPsbt(psbt)')
