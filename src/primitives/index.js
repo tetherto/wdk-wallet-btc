@@ -255,21 +255,16 @@ export function getBtcDerivationPathPrefix (config = {}) {
  */
 export function deriveAndScrub (node, path) {
   let current = node
-  try {
-    for (const { index, hardened } of parsePath(path).segments) {
-      const next = hardened ? current.deriveHardened(index) : current.derive(index)
-      if (current !== node) {
-        sodium_memzero(current.privateKey)
-        sodium_memzero(current.chainCode)
+  for (const { index, hardened } of parsePath(path).segments) {
+    const parent = current
+    try {
+      current = hardened ? parent.deriveHardened(index) : parent.derive(index)
+    } finally {
+      if (parent !== node) {
+        sodium_memzero(parent.privateKey)
+        sodium_memzero(parent.chainCode)
       }
-      current = next
     }
-  } catch (error) {
-    if (current !== node) {
-      sodium_memzero(current.privateKey)
-      sodium_memzero(current.chainCode)
-    }
-    throw error
   }
 
   return current
