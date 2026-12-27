@@ -369,5 +369,17 @@ describe('WalletManagerBtc', () => {
 
       expect(() => wallet.dispose()).not.toThrow()
     })
+
+    test('should not close the internal clients or dispose the default signer again on a second call', () => {
+      const wallet = new WalletManagerBtc(SEED_PHRASE)
+      const close = jest.spyOn(wallet._clientList[0], 'close')
+      const disposeSigner = jest.spyOn(wallet.getSigner(), 'dispose')
+
+      wallet.dispose()
+      wallet.dispose()
+
+      expect(close).toHaveBeenCalledTimes(1)
+      expect(disposeSigner).toHaveBeenCalledTimes(1)
+    })
   })
 })
