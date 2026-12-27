@@ -1,14 +1,23 @@
 import { describe, expect, test } from '@jest/globals'
 
+import * as bip39 from 'bip39'
+
 import { ValueError } from '@tetherto/wdk-wallet'
 
+import { BIP32 } from '../../src/crypto-engine.js'
 import {
   assertPathMatchesConfig,
+  deriveAndScrub,
   getBtcDerivationPathPrefix,
   parsePath,
   resolveNetwork,
   resolveType
 } from '../../src/primitives/index.js'
+
+const VALID_SEED_PHRASE = 'cook voyage document eight skate token alien guide drink uncle term abuse'
+
+const ACCOUNT_PATH = "m/84'/0'/0'/0/0"
+const ACCOUNT_PRIVATE_KEY = '433c8e1e0064cdafe991f1efb4803d7dfcc2533db7d5cfa963ed53917b720248'
 
 const SUPPORTED_NETWORKS = ['bitcoin', 'testnet', 'regtest']
 
@@ -245,5 +254,116 @@ describe('getBtcDerivationPathPrefix', () => {
 
     expect(check).toThrow(ValueError)
     expect(check).toThrow("The script type 'bip84' is not supported.")
+  })
+})
+
+// Wraps a real BIP32 node so every child it derives, at any depth, is recorded in `created`.
+// Nothing is mocked: the real node does the derivation, and the proxy only keeps references.
+// The raw children are recorded (not the proxies), so assertions read the lib's own buffers.
+function recordNodes (node, created) {
+  return new Proxy(node, {
+    get (target, property) {
+      if (property === 'derive' || property === 'deriveHardened') {
+        return index => {
+          // Called on the real node, so deriveHardened's inner this.derive() is not recorded twice.
+          const child = target[property](index)
+          created.push(child)
+          // Wrap the child too, so the next level of the walk is recorded as well.
+          return recordNodes(child, created)
+        }
+      }
+
+      // Read from the real node with the real node as `this`: getters like privateKey return
+      // the lib's own buffer, so zeroing it through the proxy zeroes the real one.
+      const value = Reflect.get(target, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    }
+  })
+}
+
+describe('deriveAndScrub', () => {
+  const seed = bip39.mnemonicToSeedSync(VALID_SEED_PHRASE)
+
+  test('should derive the same key as the library for an absolute path', () => {
+    const root = BIP32.fromSeed(seed)
+
+    const leaf = deriveAndScrub(root, ACCOUNT_PATH)
+
+    expect(Buffer.from(leaf.privateKey).toString('hex')).toBe(ACCOUNT_PRIVATE_KEY)
+    expect(Buffer.from(leaf.privateKey)).toEqual(Buffer.from(BIP32.fromSeed(seed).derivePath(ACCOUNT_PATH).privateKey))
+  })
+
+  test('should derive the same key as the library for a relative path', () => {
+    const root = BIP32.fromSeed(seed)
+
+    const leaf = deriveAndScrub(root, "84'/0'/0'/0/0")
+
+    expect(Buffer.from(leaf.privateKey).toString('hex')).toBe(ACCOUNT_PRIVATE_KEY)
+  })
+
+  test('should zero the private key and chain code of every intermediate node', () => {
+    const created = []
+    const root = recordNodes(BIP32.fromSeed(seed), created)
+
+    const leaf = deriveAndScrub(root, ACCOUNT_PATH)
+
+    const intermediates = created.slice(0, -1)
+    expect(created).toHaveLength(5)
+    expect(created.at(-1).privateKey).toBe(leaf.privateKey)
+    for (const node of intermediates) {
+      expect(Buffer.from(node.privateKey)).toEqual(Buffer.alloc(32))
+      expect(Buffer.from(node.chainCode)).toEqual(Buffer.alloc(32))
+    }
+  })
+
+  test('should record intermediate nodes that a non-wiping walk leaves intact', () => {
+    const created = []
+    let current = recordNodes(BIP32.fromSeed(seed), created)
+
+    for (const { index, hardened } of parsePath(ACCOUNT_PATH).segments) {
+      current = hardened ? current.deriveHardened(index) : current.derive(index)
+    }
+
+    expect(created).toHaveLength(5)
+    for (const node of created.slice(0, -1)) {
+      expect(Buffer.from(node.privateKey)).not.toEqual(Buffer.alloc(32))
+      expect(Buffer.from(node.chainCode)).not.toEqual(Buffer.alloc(32))
+    }
+  })
+
+  test('should leave the returned node intact', () => {
+    const created = []
+    const root = recordNodes(BIP32.fromSeed(seed), created)
+
+    const leaf = deriveAndScrub(root, ACCOUNT_PATH)
+
+    expect(Buffer.from(leaf.privateKey).toString('hex')).toBe(ACCOUNT_PRIVATE_KEY)
+    expect(Buffer.from(leaf.chainCode)).not.toEqual(Buffer.alloc(32))
+  })
+
+  test('should not zero the given node', () => {
+    const reference = BIP32.fromSeed(seed)
+    const root = BIP32.fromSeed(seed)
+
+    deriveAndScrub(root, ACCOUNT_PATH)
+
+    expect(Buffer.from(root.privateKey)).toEqual(Buffer.from(reference.privateKey))
+    expect(Buffer.from(root.chainCode)).toEqual(Buffer.from(reference.chainCode))
+  })
+
+  test('should return the given node for the master path', () => {
+    const root = BIP32.fromSeed(seed)
+
+    expect(deriveAndScrub(root, 'm')).toBe(root)
+  })
+
+  test.each([
+    '', 'm/', "m/84''", 'm/-1', 'm/2147483648', 'm/84h', 'm//0', ' m/0', 'm/01'
+  ])('should reject the invalid path %j before deriving', path => {
+    const created = []
+    const root = recordNodes(BIP32.fromSeed(seed), created)
+
+    expect(() => deriveAndScrub(root, path)).toThrow(ValueError)
+    expect(created).toHaveLength(0)
   })
 })
