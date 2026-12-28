@@ -48,7 +48,7 @@
     "p-limit": "7.3.3",
     "sodium-universal": "5.0.1",
     "uint8array-tools": "0.0.10",
-    "ws": "8.23.3"
+    "ws": "8.23.4"
   },
   "devDependencies": {
     "cross-env": "7.0.3",
