@@ -1523,3 +1523,32 @@ describe('WalletAccountBtc UTXO selection', () => {
     account.dispose()
   })
 })
+
+describe('WalletAccountBtc sendTransaction polling', () => {
+  const network = networks.regtest
+  const TRANSACTION = { to: ACCOUNTS.p2wpkh.address, value: 1_000, feeRate: 1 }
+
+  test('should return the hash once broadcast even if polling for spent outputs fails', async () => {
+    const { txid, hex } = createPrevTx({ script: btcAddress.toOutputScript(ACCOUNTS.p2wpkh.address, network), value: 50_000 })
+    const utxo = { outpoint: { txid, vout: 0 }, value: 50_000n, height: 1 }
+
+    const client = {
+      connect: async () => {},
+      listSpendable: async () => [utxo],
+      getTransaction: async () => hex,
+      broadcast: jest.fn(async () => {}),
+      listUnspent: jest.fn(async () => { throw new Error('Connection dropped') })
+    }
+
+    const account = new WalletAccountBtc(SEED_PHRASE, "0'/0/0", { network: 'regtest', type: 'p2wpkh', client })
+
+    const { hash, fee } = await account.sendTransaction(TRANSACTION)
+
+    expect(client.broadcast).toHaveBeenCalledTimes(1)
+    expect(client.listUnspent).toHaveBeenCalled()
+    expect(Transaction.fromHex(client.broadcast.mock.calls[0][0]).getId()).toBe(hash)
+    expect(fee).toBeGreaterThan(0n)
+
+    account.dispose()
+  })
+})
