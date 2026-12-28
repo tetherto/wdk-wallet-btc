@@ -1630,4 +1630,42 @@ describe('WalletAccountBtc getTransfers provider failures', () => {
 
     account.dispose()
   })
+
+  describe('with more history than the limit', () => {
+    // Inputs spend the null outpoint, so getTransfers doesn't fetch any previous transactions
+    const incomingTxs = Array.from({ length: 40 }, (_, index) => {
+      const tx = new Transaction()
+      tx.addInput(Buffer.alloc(32), index)
+      tx.addOutput(ownScript, BigInt(1_000 + index))
+      return tx
+    })
+
+    const createAccountFailingAt = (failingIndex) => createAccount({
+      getHistory: async () => incomingTxs.map((tx, index) => ({ tx_hash: tx.getId(), height: index + 1 })),
+      getTransaction: async (txid) => {
+        const index = incomingTxs.findIndex((tx) => tx.getId() === txid)
+        if (index === failingIndex) throw new Error('Connection dropped')
+        return incomingTxs[index].toHex()
+      }
+    })
+
+    test('should return the transfers if a transaction past the limit cannot be fetched', async () => {
+      const account = createAccountFailingAt(39)
+
+      const transfers = await account.getTransfers({ limit: 10 })
+
+      expect(transfers.map(({ txid }) => txid)).toEqual(incomingTxs.slice(0, 10).map((tx) => tx.getId()))
+
+      account.dispose()
+    })
+
+    test('should throw a provider error if a transaction within the limit cannot be fetched', async () => {
+      const account = createAccountFailingAt(4)
+
+      await expect(account.getTransfers({ limit: 10 })).rejects.toThrow(ProviderError)
+
+      account.dispose()
+    })
+  })
 })
+
