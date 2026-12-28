@@ -46,7 +46,6 @@
     "bitcoinjs-lib": "7.0.5",
     "lru-cache": "11.5.3",
     "p-limit": "7.3.3",
-    "sodium-universal": "5.0.1",
     "uint8array-tools": "0.0.10",
     "ws": "8.23.4"
   },
