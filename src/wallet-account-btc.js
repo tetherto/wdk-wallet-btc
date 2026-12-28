@@ -15,7 +15,7 @@
 
 import { address as btcAddress, Psbt, Transaction } from 'bitcoinjs-lib'
 import { LRUCache } from 'lru-cache'
-import { AssertionError, DisposalError, InvalidSignerError, MaximumFeeExceededError, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
+import { AssertionError, DisposalError, InvalidSignerError, MaximumFeeExceededError, ProviderError, ProviderErrorReason, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
 
 import PrivateKeySignerBtc from './signers/private-key-signer-btc.js'
 import { assertNoBipOption, assertNoSignerOptions, getBtcDerivationPathPrefix } from './primitives/index.js'
@@ -340,6 +340,8 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
    * @param {number} [options.limit] - The number of transfers to return (default: 10).
    * @param {number} [options.skip] - The number of transfers to skip (default: 0).
    * @returns {Promise<BtcTransfer[]>} The bitcoin transfers.
+   * @throws {ProviderError} If the provider fails to return the history or one of its transactions.
+   * @throws {AssertionError} If the provider returns a transaction whose id doesn't match the one requested.
    */
   async getTransfers (options = {}) {
     await this._ensureConnected()
@@ -352,7 +354,14 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
 
     const network = this._network
     const address = await this.getAddress()
+
+    const toProviderError = (message) => (err) => {
+      if (err instanceof ProviderError || err instanceof AssertionError) throw err
+      throw new ProviderError(message, { reason: ProviderErrorReason.NETWORK_ERROR, cause: err })
+    }
+
     const history = await this._client.getHistory(address)
+      .catch(toProviderError('Failed to fetch the transaction history.'))
 
     const myScript = btcAddress.toOutputScript(address, network)
 
@@ -366,6 +375,7 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
       const isCoinbasePrevUtxo = prevTxId === '0'.repeat(64)
       if (isCoinbasePrevUtxo) { prevUtxoCache.set(prevKey, null); return null }
       const prevHexes = await this._getTxs([prevTxId])
+        .catch(toProviderError(`Failed to fetch transaction ${prevTxId}.`))
       const prevTx = Transaction.fromHex(prevHexes[prevTxId])
       const prevTxUtxo = prevTx.outs[input.index] || null
       const prevUtxo = prevTxUtxo ? { script: prevTxUtxo.script, value: BigInt(prevTxUtxo.value) } : null
@@ -374,20 +384,10 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
     }
 
     const processHistoryItem = async (item) => {
-      let tx
-      try {
-        const hexes = await this._getTxs([item.tx_hash])
-        tx = Transaction.fromHex(hexes[item.tx_hash])
-      } catch (err) {
-        console.warn('Failed to fetch transaction', item.tx_hash, err)
-        return []
-      }
-      const prevUtxos = await Promise.all(
-        tx.ins.map((input) => getPrevUtxo(input).catch((err) => {
-          console.warn('Failed to fetch prevUtxo', input, err)
-          return null
-        }))
-      )
+      const hexes = await this._getTxs([item.tx_hash])
+        .catch(toProviderError(`Failed to fetch transaction ${item.tx_hash}.`))
+      const tx = Transaction.fromHex(hexes[item.tx_hash])
+      const prevUtxos = await Promise.all(tx.ins.map(getPrevUtxo))
 
       let totalInputValue = 0n
       let isOutgoingTx = false
@@ -442,19 +442,12 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
     const filteredHistory = history.slice(skip)
     for (let i = 0; i < filteredHistory.length && transfers.length < limit; i += REQUEST_BATCH_SIZE) {
       const window = filteredHistory.slice(i, i + REQUEST_BATCH_SIZE)
-      const settled = await Promise.allSettled(
-        window.map((item) =>
-          processHistoryItem(item).catch((err) => {
-            console.warn('Failed to process history item', item, err)
-            return []
-          })
-        )
-      )
-      for (const res of settled) {
+      const results = await Promise.allSettled(window.map(processHistoryItem))
+      for (const result of results) {
         if (transfers.length >= limit) break
-        if (res.status !== 'fulfilled') continue
-        const rows = res.value || []
-        for (const row of rows) {
+        // Only fail for a transaction we need: later ones in the batch don't count once the limit is reached.
+        if (result.status === 'rejected') throw result.reason
+        for (const row of result.value) {
           transfers.push(row)
           if (transfers.length >= limit) break
         }
