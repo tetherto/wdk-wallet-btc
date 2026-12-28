@@ -442,10 +442,12 @@ export default class WalletAccountBtc extends WalletAccountReadOnlyBtc {
     const filteredHistory = history.slice(skip)
     for (let i = 0; i < filteredHistory.length && transfers.length < limit; i += REQUEST_BATCH_SIZE) {
       const window = filteredHistory.slice(i, i + REQUEST_BATCH_SIZE)
-      const results = await Promise.all(window.map(processHistoryItem))
-      for (const rows of results) {
+      const results = await Promise.allSettled(window.map(processHistoryItem))
+      for (const result of results) {
         if (transfers.length >= limit) break
-        for (const row of rows) {
+        // Only fail for a transaction we need: later ones in the batch don't count once the limit is reached.
+        if (result.status === 'rejected') throw result.reason
+        for (const row of result.value) {
           transfers.push(row)
           if (transfers.length >= limit) break
         }
