@@ -34,12 +34,23 @@ const isNodeOrBare =
   typeof Bare !== 'undefined' ||
   (typeof process !== 'undefined' && !!process.versions?.node)
 
+// The 'ws' package negotiates permessage-deflate by default. Turn it off, so a malicious server can't send
+// compressed messages that inflate to more memory than the app has (on Bare this crashes the app).
+// The built-in WebSocket takes no options, so this only applies to 'ws'.
+const WS_PACKAGE_OPTIONS = { perMessageDeflate: false }
+
 let WebSocket = null
+
+let usesWsPackage = false
 
 async function getWebSocket () {
   if (WebSocket) return WebSocket
-  WebSocket = globalThis.WebSocket ??
-    (isNodeOrBare ? (await import(/* @vite-ignore */ 'ws')).default : undefined)
+  if (globalThis.WebSocket) {
+    WebSocket = globalThis.WebSocket
+  } else if (isNodeOrBare) {
+    WebSocket = (await import(/* @vite-ignore */ 'ws')).default
+    usesWsPackage = true
+  }
   if (!WebSocket) {
     throw new ProviderError('No WebSocket implementation available in this environment.', {
       reason: ProviderErrorReason.NETWORK_ERROR
@@ -117,7 +128,7 @@ export default class ElectrumWs {
     const WS = await getWebSocket()
 
     this._connecting = new Promise((resolve, reject) => {
-      this._ws = new WS(this._url)
+      this._ws = usesWsPackage ? new WS(this._url, WS_PACKAGE_OPTIONS) : new WS(this._url)
 
       this._ws.onopen = () => {
         this._connected = true
