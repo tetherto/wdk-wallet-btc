@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, jest, test } from '@jest/globals'
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals'
 
 import { ElectrumWs } from '../index.js'
 
@@ -50,5 +50,57 @@ describe('ElectrumWs listUnspent and listSpendable', () => {
     stubUnspent(unspent.slice(1))
 
     expect(await client.listSpendable(ADDRESS)).toEqual([])
+  })
+})
+
+describe('ElectrumWs WebSocket options', () => {
+  const URL = 'wss://electrum.example.com'
+
+  const createFakeWebSocket = () => jest.fn(function () {
+    queueMicrotask(() => this.onopen())
+  })
+
+  const connect = async () => {
+    let client
+
+    await jest.isolateModulesAsync(async () => {
+      const { default: ElectrumWs } = await import('../src/transports/ws.js')
+
+      client = new ElectrumWs({ url: URL, network: 'regtest' })
+    })
+
+    await client.connect()
+  }
+
+  let builtInWebSocket
+
+  beforeEach(() => {
+    builtInWebSocket = globalThis.WebSocket
+  })
+
+  afterEach(() => {
+    globalThis.WebSocket = builtInWebSocket
+  })
+
+  test('should turn off permessage-deflate when using the ws package', async () => {
+    const WsPackage = createFakeWebSocket()
+
+    jest.unstable_mockModule('ws', () => ({ default: WsPackage }))
+
+    delete globalThis.WebSocket
+
+    await connect()
+
+    expect(WsPackage).toHaveBeenCalledWith(URL, { perMessageDeflate: false })
+  })
+
+  test('should pass only the url to the built-in WebSocket', async () => {
+    const BuiltIn = createFakeWebSocket()
+
+    globalThis.WebSocket = BuiltIn
+
+    await connect()
+
+    expect(BuiltIn).toHaveBeenCalledWith(URL)
   })
 })
