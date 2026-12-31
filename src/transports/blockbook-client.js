@@ -47,6 +47,19 @@ function toProviderErrorReason (status) {
 }
 
 /**
+ * Throws a provider error for a request whose connection failed or whose response couldn't be read.
+ *
+ * @param {Error} error - The original error.
+ * @throws {ProviderError} Always.
+ */
+function throwNetworkError (error) {
+  throw new ProviderError(`Blockbook request failed: ${error.message}`, {
+    reason: ProviderErrorReason.NETWORK_ERROR,
+    cause: error
+  })
+}
+
+/**
  * Sums the amount leaving an address through its unconfirmed transactions.
  *
  * Follows the same trust rule as Bitcoin Core's own wallet (see
@@ -376,7 +389,7 @@ export default class BlockbookClient {
   /** @private */
   async _get (path) {
     const url = `${this._baseUrl}${path}`
-    const response = await fetch(url)
+    const response = await fetch(url).catch(throwNetworkError)
 
     if (!response.ok) {
       const text = await response.text().catch(() => 'Failed to read response body')
@@ -385,6 +398,6 @@ export default class BlockbookClient {
       })
     }
 
-    return response.json()
+    return response.json().catch(throwNetworkError)
   }
 }

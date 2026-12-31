@@ -60,6 +60,22 @@ function isCertificateError (error) {
   return CERTIFICATE_ERROR_CODES.has(error?.code) || /certificate/i.test(error?.message || '')
 }
 
+/**
+ * Converts a failure of the electrum client into a provider error.
+ *
+ * The client rejects with an `Error` if the connection fails, and with the server's JSON-RPC error, a plain object, if a request fails.
+ *
+ * @param {unknown} error - The failure.
+ * @returns {ProviderError} The provider error.
+ */
+function toProviderError (error) {
+  const reason = error instanceof Error
+    ? ProviderErrorReason.NETWORK_ERROR
+    : ProviderErrorReason.INTERNAL_SERVER_ERROR
+
+  return new ProviderError(error?.message || JSON.stringify(error), { reason, cause: error })
+}
+
 function createSecureTlsModule (host) {
   return {
     connect (options, callback) {
@@ -168,7 +184,7 @@ export default class MempoolElectrumClient {
         this._connected = true
       })
       .catch(error => {
-        if ((this._protocol !== 'tls' && this._protocol !== 'ssl') || !isCertificateError(error)) throw error
+        if ((this._protocol !== 'tls' && this._protocol !== 'ssl') || !isCertificateError(error)) throw toProviderError(error)
 
         const detail = error instanceof Error ? error.message : String(error)
         throw new ProviderError(
@@ -214,7 +230,7 @@ export default class MempoolElectrumClient {
    * @returns {Promise<BtcBalance>} The balance information.
    */
   async getBalance (address) {
-    return this._client.blockchainScripthash_getBalance(toScriptHash(address, this._network))
+    return this._request(this._client.blockchainScripthash_getBalance(toScriptHash(address, this._network)))
   }
 
   /**
@@ -230,7 +246,7 @@ export default class MempoolElectrumClient {
    */
   async listUnspent (address, { confirmed = false } = {}) {
     /** @type {ElectrumUnspent[]} */
-    const unspent = await this._client.blockchainScripthash_listunspent(toScriptHash(address, this._network))
+    const unspent = await this._request(this._client.blockchainScripthash_listunspent(toScriptHash(address, this._network)))
 
     const utxos = confirmed ? unspent.filter(({ height }) => height > 0) : unspent
 
@@ -259,7 +275,7 @@ export default class MempoolElectrumClient {
    * @returns {Promise<BtcHistoryItem[]>} List of transactions.
    */
   async getHistory (address) {
-    return this._client.blockchainScripthash_getHistory(toScriptHash(address, this._network))
+    return this._request(this._client.blockchainScripthash_getHistory(toScriptHash(address, this._network)))
   }
 
   /**
@@ -268,7 +284,7 @@ export default class MempoolElectrumClient {
    * @returns {Promise<number>} The current block height.
    */
   async getBlockHeight () {
-    const header = await this._client.blockchainHeaders_subscribe()
+    const header = await this._request(this._client.blockchainHeaders_subscribe())
     return header.height
   }
 
@@ -280,7 +296,7 @@ export default class MempoolElectrumClient {
    * @see https://electrum.readthedocs.io/en/latest/protocol.html#blockchain-transaction-get
    */
   async getTransaction (txHash) {
-    return this._client.blockchainTransaction_get(txHash)
+    return this._request(this._client.blockchainTransaction_get(txHash))
   }
 
   /**
@@ -291,7 +307,7 @@ export default class MempoolElectrumClient {
    * @see https://electrum.readthedocs.io/en/latest/protocol.html#blockchain-transaction-broadcast
    */
   async broadcast (rawTx) {
-    return this._client.blockchainTransaction_broadcast(rawTx)
+    return this._request(this._client.blockchainTransaction_broadcast(rawTx))
   }
 
   /**
@@ -303,12 +319,29 @@ export default class MempoolElectrumClient {
    * @see https://electrum.readthedocs.io/en/latest/protocol.html#blockchain-estimatefee
    */
   async estimateFee (blocks) {
-    const rate = await this._client.blockchainEstimatefee(blocks)
+    const rate = await this._request(this._client.blockchainEstimatefee(blocks))
     if (rate === -1) {
       throw new ProviderError('Fee estimation is unavailable', {
         reason: ProviderErrorReason.INTERNAL_SERVER_ERROR
       })
     }
     return toSatPerVb(rate)
+  }
+
+  /**
+   * Waits for a request to the server, converting its failure into a provider error.
+   *
+   * @private
+   * @template T
+   * @param {Promise<T>} request - The pending request.
+   * @returns {Promise<T>} The request's result.
+   * @throws {ProviderError} If the request fails.
+   */
+  async _request (request) {
+    try {
+      return await request
+    } catch (error) {
+      throw toProviderError(error)
+    }
   }
 }

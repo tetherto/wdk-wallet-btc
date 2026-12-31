@@ -14,7 +14,7 @@
 
 'use strict'
 
-import { WalletAccountReadOnly, AssertionError, NoSuchElementError, ProviderError, ProviderErrorReason, TransactionError, UnsupportedOperationError, ValueError, WdkError } from '@tetherto/wdk-wallet'
+import { WalletAccountReadOnly, AssertionError, NoSuchElementError, TransactionError, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
 
 import { networks, Transaction } from 'bitcoinjs-lib'
 
@@ -138,23 +138,6 @@ import { getSentAmount, planSpend, planSweep } from './primitives/psbt.js'
 const FINAL_CONFIRMATIONS = 6
 const MAX_CONCURRENT_REQUESTS = 8
 const MAX_CACHE_ENTRIES = 1000
-
-/**
- * Builds a `.catch` handler that normalizes a provider failure into a {@link ProviderError}.
- *
- * WDK errors (including {@link ProviderError} and {@link AssertionError}) are rethrown
- * unchanged, so their reason is preserved; any other error is a raw network failure and
- * is wrapped as a {@link ProviderError} with the original error kept as its `cause`.
- *
- * @param {string} message - The message of the wrapping ProviderError.
- * @returns {(error: Error) => never} A rejection handler for use with `.catch`.
- */
-function toProviderError (message) {
-  return (error) => {
-    if (error instanceof WdkError) throw error
-    throw new ProviderError(message, { reason: ProviderErrorReason.NETWORK_ERROR, cause: error })
-  }
-}
 
 /** @implements {IDisposable} */
 export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
@@ -374,7 +357,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
    * @throws {ValueError} If the hash is not a valid transaction hash.
    * @throws {NoSuchElementError} If no transaction has been found for the given hash.
    * @throws {AssertionError} If the fetched transaction's id doesn't match the hash.
-   * @throws {ProviderError} If the provider fails to connect or to return the history, the transaction or the block height.
+   * @throws {ProviderError} If the provider fails to return the transaction's data.
    */
   async getTransaction (hash) {
     // Normalize to lowercase: txids are case-insensitive but Electrum reports
@@ -386,11 +369,9 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
     }
 
     await this._ensureConnected()
-      .catch(toProviderError('Failed to connect to the provider.'))
 
     const address = await this.getAddress()
     const history = await this._client.getHistory(address)
-      .catch(toProviderError('Failed to fetch the transaction history.'))
     const item = Array.isArray(history) ? history.find(h => h?.tx_hash?.toLowerCase() === txid) : null
 
     if (!item) {
@@ -398,7 +379,6 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
     }
 
     const hexes = await this._getTxs([txid])
-      .catch(toProviderError(`Failed to fetch transaction ${txid}.`))
     const transaction = Transaction.fromHex(hexes[txid])
 
     if (!item.height || item.height <= 0) {
@@ -411,7 +391,6 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly {
     }
 
     const confirmations = await this._getConfirmations(item.height)
-      .catch(toProviderError('Failed to fetch the current block height.'))
 
     return {
       hash: txid,

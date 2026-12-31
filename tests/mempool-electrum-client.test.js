@@ -5,6 +5,7 @@ const tlsConnect = jest.fn()
 jest.unstable_mockModule('node:tls', () => ({ connect: tlsConnect }))
 
 const { ElectrumSsl, ElectrumTcp, ElectrumTls } = await import('../index.js')
+const { ProviderError, ProviderErrorReason } = await import('@tetherto/wdk-wallet')
 
 const HOST = 'electrum.example.com'
 const PORT = 50_002
@@ -122,5 +123,62 @@ describe('ElectrumTcp listUnspent and listSpendable', () => {
     stubUnspent(unspent.slice(1))
 
     expect(await client.listSpendable(ADDRESS)).toEqual([])
+  })
+})
+
+describe('ElectrumTcp failures', () => {
+  const ADDRESS = 'bcrt1q8dqnpagwt9rtl7k38nuaa2ahf690avzkm74nhn'
+
+  const REQUESTS = [
+    ['getBalance', 'blockchainScripthash_getBalance', ADDRESS],
+    ['listUnspent', 'blockchainScripthash_listunspent', ADDRESS],
+    ['getHistory', 'blockchainScripthash_getHistory', ADDRESS],
+    ['getBlockHeight', 'blockchainHeaders_subscribe'],
+    ['getTransaction', 'blockchainTransaction_get', 'a'.repeat(64)],
+    ['broadcast', 'blockchainTransaction_broadcast', 'deadbeef'],
+    ['estimateFee', 'blockchainEstimatefee', 1]
+  ]
+
+  let client
+
+  beforeEach(() => {
+    client = new ElectrumTcp({ host: HOST, port: PORT, network: 'regtest' })
+  })
+
+  test('should throw a provider error from connect when the connection fails', async () => {
+    const error = new Error('connect ECONNREFUSED')
+    client._client.initElectrum = jest.fn().mockRejectedValue(error)
+
+    const promise = client.connect()
+
+    await expect(promise).rejects.toThrow(ProviderError)
+    await expect(promise).rejects.toMatchObject({ message: error.message, reason: ProviderErrorReason.NETWORK_ERROR, cause: error })
+  })
+
+  test.each(REQUESTS)('should throw a provider error from %s when the connection is lost', async (method, request, ...args) => {
+    const error = new Error('close connect')
+    client._client[request] = jest.fn().mockRejectedValue(error)
+
+    const promise = client[method](...args)
+
+    await expect(promise).rejects.toThrow(ProviderError)
+    await expect(promise).rejects.toMatchObject({ message: error.message, reason: ProviderErrorReason.NETWORK_ERROR, cause: error })
+  })
+
+  test('should throw a provider error when the server rejects a request', async () => {
+    const error = { code: 1, message: 'history too large' }
+    client._client.blockchainScripthash_getHistory = jest.fn().mockRejectedValue(error)
+
+    const promise = client.getHistory(ADDRESS)
+
+    await expect(promise).rejects.toThrow(ProviderError)
+    await expect(promise).rejects.toMatchObject({ message: error.message, reason: ProviderErrorReason.INTERNAL_SERVER_ERROR, cause: error })
+  })
+
+  test('should not wrap an error raised before the request is sent', async () => {
+    const error = await client.getHistory('not an address').catch(err => err)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error).not.toBeInstanceOf(ProviderError)
   })
 })

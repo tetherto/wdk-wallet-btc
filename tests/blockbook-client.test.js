@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, jest, test } from '@jest/globals'
 
-import { BlockbookClient } from '../index.js'
+import { BlockbookClient, WalletAccountReadOnlyBtc } from '../index.js'
 import { NoSuchElementError, ProviderError, ProviderErrorReason } from '@tetherto/wdk-wallet'
+import { Transaction } from 'bitcoinjs-lib'
 
 const fetchMock = jest.fn()
 
@@ -663,6 +664,26 @@ describe('BlockbookClient', () => {
         .rejects.toMatchObject({ reason: ProviderErrorReason.UNAUTHORIZED })
     })
 
+    test('should throw a provider error when the connection fails', async () => {
+      const error = new TypeError('fetch failed')
+      fetchMock.mockRejectedValueOnce(error)
+
+      const promise = client.getBlockHeight()
+
+      await expect(promise).rejects.toThrow(ProviderError)
+      await expect(promise).rejects.toMatchObject({ reason: ProviderErrorReason.NETWORK_ERROR, cause: error })
+    })
+
+    test('should throw a provider error when the response body cannot be read', async () => {
+      const error = new TypeError('terminated')
+      fetchMock.mockResolvedValueOnce({ ok: true, json: jest.fn().mockRejectedValue(error) })
+
+      const promise = client.getBlockHeight()
+
+      await expect(promise).rejects.toThrow(ProviderError)
+      await expect(promise).rejects.toMatchObject({ reason: ProviderErrorReason.NETWORK_ERROR, cause: error })
+    })
+
     test('should throw when the backend returns no raw transaction', async () => {
       fetchMock.mockResolvedValueOnce({ ok: true, json: jest.fn().mockResolvedValue({}) })
 
@@ -745,6 +766,49 @@ describe('BlockbookClient', () => {
       fetchMock.mockResolvedValueOnce({ ok: true, json: async () => [unconfirmedUtxo] })
 
       expect(await client.listSpendable(ADDRESS)).toEqual([])
+    })
+  })
+
+  describe('waitForTransaction', () => {
+    const TX = new Transaction()
+    TX.addInput(new Uint8Array(32), 0)
+    TX.addOutput(new Uint8Array([0x6a]), 0n)
+
+    const TXID = TX.getId()
+
+    const mockJson = (data) => ({ ok: true, json: jest.fn().mockResolvedValue(data) })
+
+    let account
+
+    beforeEach(() => {
+      account = new WalletAccountReadOnlyBtc('bcrt1q8dqnpagwt9rtl7k38nuaa2ahf690avzkm74nhn', { network: 'regtest', client })
+    })
+
+    test('should recover from a single connection failure', async () => {
+      fetchMock
+        .mockRejectedValueOnce(new TypeError('fetch failed'))
+        .mockResolvedValueOnce(mockJson({ totalPages: 1, transactions: [{ txid: TXID, blockHeight: 1 }] }))
+        .mockResolvedValueOnce(mockJson({ hex: TX.toHex() }))
+        .mockResolvedValueOnce(mockJson({ blockbook: { bestHeight: 1 } }))
+
+      const receipt = await account.waitForTransaction(TXID, { interval: 1 })
+
+      expect(receipt).toMatchObject({ hash: TXID, finality: 'confirmed' })
+    })
+
+    test('should give up on the fourth consecutive connection failure', async () => {
+      fetchMock.mockRejectedValue(new TypeError('fetch failed'))
+
+      await expect(account.waitForTransaction(TXID, { interval: 1 })).rejects.toThrow(ProviderError)
+      expect(fetchMock).toHaveBeenCalledTimes(4)
+    })
+
+    test('should rethrow an unrecognised error straight away', async () => {
+      const error = new TypeError('Cannot read properties of undefined')
+      client.getHistory = jest.fn().mockRejectedValue(error)
+
+      await expect(account.waitForTransaction(TXID, { interval: 1 })).rejects.toBe(error)
+      expect(client.getHistory).toHaveBeenCalledTimes(1)
     })
   })
 })
