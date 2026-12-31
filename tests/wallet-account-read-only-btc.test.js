@@ -6,7 +6,7 @@ import { BitcoinCli, Waiter } from './helpers/index.js'
 import { sweepFee } from './helpers/utils.js'
 
 import { WalletAccountReadOnlyBtc } from '../index.js'
-import { AssertionError, NoSuchElementError, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
+import { AssertionError, NoSuchElementError, ProviderError, ProviderErrorReason, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
 import { networks, Transaction } from 'bitcoinjs-lib'
 
 
@@ -516,5 +516,96 @@ describe('WalletAccountReadOnlyBtc provider transaction id verification', () => 
 
     await expect(promise).rejects.toThrow(AssertionError)
     await expect(promise).rejects.toThrow('Transaction id mismatch')
+  })
+})
+
+describe('WalletAccountReadOnlyBtc getTransaction provider errors', () => {
+  // A real transaction whose id the fake client reports, so every provider call
+  // but the one under test succeeds.
+  const validTx = new Transaction()
+  validTx.addInput(Buffer.alloc(32), 0)
+  validTx.addOutput(Buffer.from([0x6a]), 0n)
+
+  const VALID_TXID = validTx.getId()
+  const VALID_HEX = validTx.toHex()
+
+  // A confirmed history item, so getTransaction reaches _getConfirmations.
+  const CONFIRMED_HISTORY = [{ tx_hash: VALID_TXID, height: 1 }]
+
+  const NETWORK_ERROR = new Error('network is down')
+
+  // Builds a fake client that succeeds everywhere except at the given method,
+  // which rejects with NETWORK_ERROR.
+  function clientFailingAt (method) {
+    const client = {
+      connect: async () => {},
+      getHistory: async () => CONFIRMED_HISTORY,
+      getTransaction: async () => VALID_HEX,
+      getBlockHeight: async () => 3
+    }
+    client[method] = async () => { throw NETWORK_ERROR }
+    return client
+  }
+
+  function newAccount (client) {
+    return new WalletAccountReadOnlyBtc(ADDRESSES.p2wpkh, { network: 'regtest', client })
+  }
+
+  test.each([
+    ['connect'],
+    ['getHistory'],
+    ['getTransaction'],
+    ['getBlockHeight']
+  ])('should wrap a raw %s failure in a ProviderError', async (method) => {
+    const account = newAccount(clientFailingAt(method))
+
+    const error = await account.getTransaction(VALID_TXID).catch(err => err)
+
+    expect(error).toBeInstanceOf(ProviderError)
+    expect(error.reason).toBe(ProviderErrorReason.NETWORK_ERROR)
+    expect(error.cause).toBe(NETWORK_ERROR)
+  })
+
+  test('should not re-wrap a ProviderError coming from the client', async () => {
+    const providerError = new ProviderError('upstream failure', { reason: ProviderErrorReason.NETWORK_ERROR })
+    const account = newAccount({
+      connect: async () => {},
+      getHistory: async () => { throw providerError }
+    })
+
+    const error = await account.getTransaction(VALID_TXID).catch(err => err)
+
+    expect(error).toBe(providerError)
+  })
+
+  test('waitForTransaction should recover from a single transient failure', async () => {
+    let historyCalls = 0
+    const account = newAccount({
+      connect: async () => {},
+      getHistory: async () => {
+        if (++historyCalls === 1) throw NETWORK_ERROR
+        return CONFIRMED_HISTORY
+      },
+      getTransaction: async () => VALID_HEX,
+      getBlockHeight: async () => 3
+    })
+
+    const receipt = await account.waitForTransaction(VALID_TXID, { interval: 0, timeout: 10_000 })
+
+    expect(receipt.finality).toBe('confirmed')
+    expect(historyCalls).toBe(2)
+  })
+
+  test('waitForTransaction should give up on the fourth consecutive failure', async () => {
+    let historyCalls = 0
+    const account = newAccount({
+      connect: async () => {},
+      getHistory: async () => { historyCalls++; throw NETWORK_ERROR }
+    })
+
+    await expect(account.waitForTransaction(VALID_TXID, { interval: 0, timeout: 60_000 }))
+      .rejects.toThrow(ProviderError)
+
+    expect(historyCalls).toBe(4)
   })
 })
