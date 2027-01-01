@@ -701,7 +701,11 @@ describe('BlockbookClient', () => {
       const promise = client.getBlockHeight()
 
       await expect(promise).rejects.toThrow(ProviderError)
-      await expect(promise).rejects.toMatchObject({ reason: ProviderErrorReason.NETWORK_ERROR, cause: error })
+      await expect(promise).rejects.toMatchObject({
+        message: 'Blockbook request failed: fetch failed',
+        reason: ProviderErrorReason.NETWORK_ERROR,
+        cause: error
+      })
     })
 
     test('should throw a provider error when the response body cannot be read', async () => {
@@ -711,7 +715,11 @@ describe('BlockbookClient', () => {
       const promise = client.getBlockHeight()
 
       await expect(promise).rejects.toThrow(ProviderError)
-      await expect(promise).rejects.toMatchObject({ reason: ProviderErrorReason.NETWORK_ERROR, cause: error })
+      await expect(promise).rejects.toMatchObject({
+        message: 'Blockbook request failed: terminated',
+        reason: ProviderErrorReason.NETWORK_ERROR,
+        cause: error
+      })
     })
 
     test('should throw when the backend returns no raw transaction', async () => {
@@ -834,11 +842,10 @@ describe('BlockbookClient', () => {
     })
 
     test('should rethrow an unrecognised error straight away', async () => {
-      const error = new TypeError('Cannot read properties of undefined')
-      client.getHistory = jest.fn().mockRejectedValue(error)
+      fetchMock.mockResolvedValue(mockJson(null))
 
-      await expect(account.waitForTransaction(TXID, { interval: 1 })).rejects.toBe(error)
-      expect(client.getHistory).toHaveBeenCalledTimes(1)
+      await expect(account.waitForTransaction(TXID, { interval: 1 })).rejects.toThrow(TypeError)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
     })
   })
 })

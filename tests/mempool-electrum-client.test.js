@@ -126,7 +126,7 @@ describe('ElectrumTcp listUnspent and listSpendable', () => {
   })
 })
 
-describe('ElectrumTcp failures', () => {
+describe('Electrum failures', () => {
   const ADDRESS = 'bcrt1q8dqnpagwt9rtl7k38nuaa2ahf690avzkm74nhn'
 
   const REQUESTS = [
@@ -144,7 +144,12 @@ describe('ElectrumTcp failures', () => {
     client = new ElectrumTcp({ host: HOST, port: PORT, network: 'regtest' })
   })
 
-  test('should throw a provider error from connect when the connection fails', async () => {
+  test.each([
+    ['TCP', ElectrumTcp],
+    ['TLS', ElectrumTls],
+    ['SSL', ElectrumSsl]
+  ])('should throw a provider error from connect when the %s connection fails', async (protocol, Transport) => {
+    const client = new Transport({ host: HOST, port: PORT, network: 'regtest' })
     const error = new Error('connect ECONNREFUSED')
     client._client.initElectrum = jest.fn().mockRejectedValue(error)
 
