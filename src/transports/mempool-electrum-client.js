@@ -178,12 +178,18 @@ export default class MempoolElectrumClient {
     if (this._connected) return Promise.resolve()
     if (this._connecting) return this._connecting
 
+    // A socket that failed can't be used again: on Bare, the next request would wait on it forever.
+    if (this._client.status === 0) this._client.initSocket()
+
     this._connecting = this._client
       .initElectrum(this._electrumConfig, this._persistencePolicy)
       .then(() => {
         this._connected = true
       })
       .catch(error => {
+        // After some failures, such as an invalid port, the library still counts itself as connected.
+        if (error instanceof Error) this._client.status = 0
+
         if ((this._protocol !== 'tls' && this._protocol !== 'ssl') || !isCertificateError(error)) throw toProviderError(error)
 
         const detail = error instanceof Error ? error.message : String(error)

@@ -154,6 +154,31 @@ describe('ElectrumTcp failures', () => {
     await expect(promise).rejects.toMatchObject({ message: error.message, reason: ProviderErrorReason.NETWORK_ERROR, cause: error })
   })
 
+  test.each([
+    ['TCP', ElectrumTcp],
+    ['TLS', ElectrumTls],
+    ['SSL', ElectrumSsl]
+  ])('should open a new %s connection after a failed one', async (protocol, Transport) => {
+    const client = new Transport({ host: HOST, port: PORT, network: 'regtest' })
+    client._client.connectSocket = jest.fn().mockRejectedValue(new Error('connect ECONNREFUSED'))
+
+    await expect(client.connect()).rejects.toThrow(ProviderError)
+    await expect(client.connect()).rejects.toThrow(ProviderError)
+
+    const [[first], [second]] = client._client.connectSocket.mock.calls
+    expect(second).not.toBe(first)
+  })
+
+  test('should keep the connection when the server answers with an error', async () => {
+    client._client.connectSocket = jest.fn().mockResolvedValue()
+    client._client.server_version = jest.fn().mockRejectedValue({ code: 1, message: 'unsupported protocol version' })
+
+    await expect(client.connect()).rejects.toThrow(ProviderError)
+    await expect(client.connect()).rejects.toThrow(ProviderError)
+
+    expect(client._client.connectSocket).toHaveBeenCalledTimes(1)
+  })
+
   test.each(REQUESTS)('should throw a provider error from %s when the connection is lost', async (method, request, ...args) => {
     const error = new Error('close connect')
     client._client[request] = jest.fn().mockRejectedValue(error)
