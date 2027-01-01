@@ -624,6 +624,36 @@ describe('BlockbookClient', () => {
       await expect(promise).rejects.toMatchObject({ reason: ProviderErrorReason.NETWORK_ERROR })
     })
 
+    test('should throw a provider error when the connection to mempool.space fails too', async () => {
+      const error = new TypeError('fetch failed')
+      fetchMock.mockRejectedValue(error)
+
+      const promise = client.estimateFee(1)
+
+      await expect(promise).rejects.toThrow(ProviderError)
+      await expect(promise).rejects.toMatchObject({
+        message: 'Fee estimation request failed: fetch failed',
+        reason: ProviderErrorReason.NETWORK_ERROR,
+        cause: error
+      })
+    })
+
+    test('should throw a provider error when the response from mempool.space cannot be read', async () => {
+      const error = new TypeError('terminated')
+      fetchMock
+        .mockResolvedValueOnce(mockBlockbookFailure())
+        .mockResolvedValueOnce({ ok: true, json: jest.fn().mockRejectedValue(error) })
+
+      const promise = client.estimateFee(1)
+
+      await expect(promise).rejects.toThrow(ProviderError)
+      await expect(promise).rejects.toMatchObject({
+        message: 'Fee estimation request failed: terminated',
+        reason: ProviderErrorReason.NETWORK_ERROR,
+        cause: error
+      })
+    })
+
     test('should throw when mempool.space reports no usable fee', async () => {
       fetchMock
         .mockResolvedValueOnce(mockBlockbookFailure())
