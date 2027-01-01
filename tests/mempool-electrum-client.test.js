@@ -4,7 +4,7 @@ const tlsConnect = jest.fn()
 
 jest.unstable_mockModule('node:tls', () => ({ connect: tlsConnect }))
 
-const { ElectrumSsl, ElectrumTcp, ElectrumTls } = await import('../index.js')
+const { ElectrumSsl, ElectrumTcp, ElectrumTls, WalletAccountReadOnlyBtc } = await import('../index.js')
 const { ProviderError, ProviderErrorReason } = await import('@tetherto/wdk-wallet')
 
 const HOST = 'electrum.example.com'
@@ -135,7 +135,6 @@ describe('ElectrumTcp failures', () => {
     ['getHistory', 'blockchainScripthash_getHistory', ADDRESS],
     ['getBlockHeight', 'blockchainHeaders_subscribe'],
     ['getTransaction', 'blockchainTransaction_get', 'a'.repeat(64)],
-    ['broadcast', 'blockchainTransaction_broadcast', 'deadbeef'],
     ['estimateFee', 'blockchainEstimatefee', 1]
   ]
 
@@ -173,6 +172,18 @@ describe('ElectrumTcp failures', () => {
 
     await expect(promise).rejects.toThrow(ProviderError)
     await expect(promise).rejects.toMatchObject({ message: error.message, reason: ProviderErrorReason.INTERNAL_SERVER_ERROR, cause: error })
+  })
+
+  test('should send a rejected transaction to one server only and keep its error', async () => {
+    const error = { code: 1, message: 'min relay fee not met' }
+    const standby = new ElectrumTcp({ host: HOST, port: PORT, network: 'regtest' })
+    client._client.blockchainTransaction_broadcast = jest.fn().mockRejectedValue(error)
+    standby._client.blockchainTransaction_broadcast = jest.fn().mockRejectedValue(error)
+    const account = new WalletAccountReadOnlyBtc(ADDRESS, { network: 'regtest', client: [client, standby] })
+
+    await expect(account._client.broadcast('deadbeef')).rejects.toBe(error)
+    expect(client._client.blockchainTransaction_broadcast).toHaveBeenCalledTimes(1)
+    expect(standby._client.blockchainTransaction_broadcast).not.toHaveBeenCalled()
   })
 
   test('should not wrap an error raised before the request is sent', async () => {

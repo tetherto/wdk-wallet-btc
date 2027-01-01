@@ -307,7 +307,8 @@ export default class MempoolElectrumClient {
    * @see https://electrum.readthedocs.io/en/latest/protocol.html#blockchain-transaction-broadcast
    */
   async broadcast (rawTx) {
-    return this._request(this._client.blockchainTransaction_broadcast(rawTx))
+    // Not converted to a provider error: the failover retries those, so it would send a rejected transaction again.
+    return this._client.blockchainTransaction_broadcast(rawTx)
   }
 
   /**
