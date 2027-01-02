@@ -126,6 +126,7 @@ export default class WalletAccountReadOnlyBtc extends WalletAccountReadOnly impl
      * @throws {ValueError} If the hash is not a valid transaction hash.
      * @throws {NoSuchElementError} If no transaction has been found for the given hash.
      * @throws {AssertionError} If the fetched transaction's id doesn't match the hash.
+     * @throws {ProviderError} If the provider fails to return the transaction's data.
      */
     getTransaction(hash: string): Promise<TransactionReceipt & BtcTransactionDetails>;
     /**

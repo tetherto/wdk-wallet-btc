@@ -4,7 +4,8 @@ const tlsConnect = jest.fn()
 
 jest.unstable_mockModule('node:tls', () => ({ connect: tlsConnect }))
 
-const { ElectrumSsl, ElectrumTcp, ElectrumTls } = await import('../index.js')
+const { ElectrumSsl, ElectrumTcp, ElectrumTls, WalletAccountReadOnlyBtc } = await import('../index.js')
+const { ProviderError, ProviderErrorReason } = await import('@tetherto/wdk-wallet')
 
 const HOST = 'electrum.example.com'
 const PORT = 50_002
@@ -122,5 +123,103 @@ describe('ElectrumTcp listUnspent and listSpendable', () => {
     stubUnspent(unspent.slice(1))
 
     expect(await client.listSpendable(ADDRESS)).toEqual([])
+  })
+})
+
+describe('Electrum failures', () => {
+  const ADDRESS = 'bcrt1q8dqnpagwt9rtl7k38nuaa2ahf690avzkm74nhn'
+
+  const REQUESTS = [
+    ['getBalance', 'blockchainScripthash_getBalance', ADDRESS],
+    ['listUnspent', 'blockchainScripthash_listunspent', ADDRESS],
+    ['getHistory', 'blockchainScripthash_getHistory', ADDRESS],
+    ['getBlockHeight', 'blockchainHeaders_subscribe'],
+    ['getTransaction', 'blockchainTransaction_get', 'a'.repeat(64)],
+    ['estimateFee', 'blockchainEstimatefee', 1]
+  ]
+
+  let client
+
+  beforeEach(() => {
+    client = new ElectrumTcp({ host: HOST, port: PORT, network: 'regtest' })
+  })
+
+  test.each([
+    ['TCP', ElectrumTcp],
+    ['TLS', ElectrumTls],
+    ['SSL', ElectrumSsl]
+  ])('should throw a provider error from connect when the %s connection fails', async (protocol, Transport) => {
+    const client = new Transport({ host: HOST, port: PORT, network: 'regtest' })
+    const error = new Error('connect ECONNREFUSED')
+    client._client.initElectrum = jest.fn().mockRejectedValue(error)
+
+    const promise = client.connect()
+
+    await expect(promise).rejects.toThrow(ProviderError)
+    await expect(promise).rejects.toMatchObject({ message: error.message, reason: ProviderErrorReason.NETWORK_ERROR, cause: error })
+  })
+
+  test.each([
+    ['TCP', ElectrumTcp],
+    ['TLS', ElectrumTls],
+    ['SSL', ElectrumSsl]
+  ])('should open a new %s connection after a failed one', async (protocol, Transport) => {
+    const client = new Transport({ host: HOST, port: PORT, network: 'regtest' })
+    client._client.connectSocket = jest.fn().mockRejectedValue(new Error('connect ECONNREFUSED'))
+
+    await expect(client.connect()).rejects.toThrow(ProviderError)
+    await expect(client.connect()).rejects.toThrow(ProviderError)
+
+    const [[first], [second]] = client._client.connectSocket.mock.calls
+    expect(second).not.toBe(first)
+  })
+
+  test('should keep the connection when the server answers with an error', async () => {
+    client._client.connectSocket = jest.fn().mockResolvedValue()
+    client._client.server_version = jest.fn().mockRejectedValue({ code: 1, message: 'unsupported protocol version' })
+
+    await expect(client.connect()).rejects.toThrow(ProviderError)
+    await expect(client.connect()).rejects.toThrow(ProviderError)
+
+    expect(client._client.connectSocket).toHaveBeenCalledTimes(1)
+  })
+
+  test.each(REQUESTS)('should throw a provider error from %s when the connection is lost', async (method, request, ...args) => {
+    const error = new Error('close connect')
+    client._client[request] = jest.fn().mockRejectedValue(error)
+
+    const promise = client[method](...args)
+
+    await expect(promise).rejects.toThrow(ProviderError)
+    await expect(promise).rejects.toMatchObject({ message: error.message, reason: ProviderErrorReason.NETWORK_ERROR, cause: error })
+  })
+
+  test('should throw a provider error when the server rejects a request', async () => {
+    const error = { code: 1, message: 'history too large' }
+    client._client.blockchainScripthash_getHistory = jest.fn().mockRejectedValue(error)
+
+    const promise = client.getHistory(ADDRESS)
+
+    await expect(promise).rejects.toThrow(ProviderError)
+    await expect(promise).rejects.toMatchObject({ message: error.message, reason: ProviderErrorReason.INTERNAL_SERVER_ERROR, cause: error })
+  })
+
+  test('should send a rejected transaction to one server only and keep its error', async () => {
+    const error = { code: 1, message: 'min relay fee not met' }
+    const standby = new ElectrumTcp({ host: HOST, port: PORT, network: 'regtest' })
+    client._client.blockchainTransaction_broadcast = jest.fn().mockRejectedValue(error)
+    standby._client.blockchainTransaction_broadcast = jest.fn().mockRejectedValue(error)
+    const account = new WalletAccountReadOnlyBtc(ADDRESS, { network: 'regtest', client: [client, standby] })
+
+    await expect(account._client.broadcast('deadbeef')).rejects.toBe(error)
+    expect(client._client.blockchainTransaction_broadcast).toHaveBeenCalledTimes(1)
+    expect(standby._client.blockchainTransaction_broadcast).not.toHaveBeenCalled()
+  })
+
+  test('should not wrap an error raised before the request is sent', async () => {
+    const error = await client.getHistory('not an address').catch(err => err)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error).not.toBeInstanceOf(ProviderError)
   })
 })

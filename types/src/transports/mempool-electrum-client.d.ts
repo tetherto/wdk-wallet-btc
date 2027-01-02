@@ -128,6 +128,16 @@ export default class MempoolElectrumClient implements IBtcClient {
      * @see https://electrum.readthedocs.io/en/latest/protocol.html#blockchain-estimatefee
      */
     estimateFee(blocks: number): Promise<number>;
+    /**
+     * Waits for a request to the server, converting its failure into a provider error.
+     *
+     * @private
+     * @template T
+     * @param {Promise<T>} request - The pending request.
+     * @returns {Promise<T>} The request's result.
+     * @throws {ProviderError} If the request fails.
+     */
+    private _request;
 }
 export type MempoolElectrumConfig = {
     /**

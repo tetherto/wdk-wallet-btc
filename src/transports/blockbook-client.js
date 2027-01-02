@@ -47,6 +47,20 @@ function toProviderErrorReason (status) {
 }
 
 /**
+ * Throws a provider error for a request whose connection failed or whose response couldn't be read.
+ *
+ * @param {Error} error - The original error.
+ * @param {string} [message] - The start of the error message (default: 'Blockbook request failed').
+ * @throws {ProviderError} Always.
+ */
+function throwNetworkError (error, message = 'Blockbook request failed') {
+  throw new ProviderError(`${message}: ${error.message}`, {
+    reason: ProviderErrorReason.NETWORK_ERROR,
+    cause: error
+  })
+}
+
+/**
  * Sums the amount leaving an address through its unconfirmed transactions.
  *
  * Follows the same trust rule as Bitcoin Core's own wallet (see
@@ -348,7 +362,9 @@ export default class BlockbookClient {
    * @throws {ProviderError} If fee estimation is unavailable.
    */
   async _estimateFeeFromMempool (blocks) {
-    const response = await fetch(`${MEMPOOL_SPACE_URL}/api/v1/fees/recommended`)
+    const throwFeeError = (error) => throwNetworkError(error, 'Fee estimation request failed')
+
+    const response = await fetch(`${MEMPOOL_SPACE_URL}/api/v1/fees/recommended`).catch(throwFeeError)
 
     if (!response.ok) {
       throw new ProviderError('Fee estimation request failed', {
@@ -356,7 +372,7 @@ export default class BlockbookClient {
       })
     }
 
-    const data = await response.json()
+    const data = await response.json().catch(throwFeeError)
 
     let satPerVB
     if (blocks <= 1) satPerVB = data.fastestFee
@@ -376,7 +392,7 @@ export default class BlockbookClient {
   /** @private */
   async _get (path) {
     const url = `${this._baseUrl}${path}`
-    const response = await fetch(url)
+    const response = await fetch(url).catch(throwNetworkError)
 
     if (!response.ok) {
       const text = await response.text().catch(() => 'Failed to read response body')
@@ -385,6 +401,6 @@ export default class BlockbookClient {
       })
     }
 
-    return response.json()
+    return response.json().catch(throwNetworkError)
   }
 }
