@@ -19,9 +19,6 @@ import { DisposalError, ValueError } from '@tetherto/wdk-wallet'
 
 import * as bip39 from 'bip39'
 
-// eslint-disable-next-line camelcase
-import { sodium_memzero } from 'sodium-universal'
-
 import { BIP32 } from '../crypto-engine.js'
 import { assertPathMatchesConfig, deriveAndScrub, getBtcDerivationPathPrefix, parsePath, resolveNetwork, resolveType } from '../primitives/index.js'
 import {
@@ -70,9 +67,9 @@ function deriveMasterNode (seed, network = BITCOIN) {
     network
   )
 
-  sodium_memzero(masterKeyAndChainCodeBuffer)
-  sodium_memzero(privateKey)
-  sodium_memzero(chainCode)
+  masterKeyAndChainCodeBuffer.fill(0)
+  privateKey.fill(0)
+  chainCode.fill(0)
 
   return masterNode
 }
@@ -134,7 +131,7 @@ export default class SeedSignerBtc {
     const root = deriveMasterNode(seed, network)
     const masterFingerprint = Buffer.from(root.fingerprint).toString('hex')
     if (ownsSeed) {
-      sodium_memzero(seed)
+      seed.fill(0)
     }
     // The bare "m" path returns the root itself as the account. Scrub the master key whenever the
     // signer sits below it, including when derivation throws, so no signer (or failed
@@ -144,8 +141,8 @@ export default class SeedSignerBtc {
       account = deriveAndScrub(root, path)
     } finally {
       if (account !== root) {
-        sodium_memzero(root.privateKey)
-        sodium_memzero(root.chainCode)
+        root.privateKey.fill(0)
+        root.chainCode.fill(0)
       }
     }
     SeedSignerBtc._init(this, account, config, path, masterFingerprint)
@@ -330,8 +327,8 @@ export default class SeedSignerBtc {
     if (this._disposed) return
 
     if (this._account) {
-      sodium_memzero(this._account.privateKey)
-      sodium_memzero(this._account.chainCode)
+      this._account.privateKey.fill(0)
+      this._account.chainCode.fill(0)
     }
     this._account = undefined
 

@@ -15,9 +15,6 @@
 
 import { ValueError } from '@tetherto/wdk-wallet'
 
-// eslint-disable-next-line camelcase
-import { sodium_memzero } from 'sodium-universal'
-
 /**
  * The type of script an output locks to. Signers use it for address encoding and message signing only, not PSBT signing.
  *
@@ -270,8 +267,8 @@ export function deriveAndScrub (node, path) {
       current = hardened ? parent.deriveHardened(index) : parent.derive(index)
     } finally {
       if (parent !== node) {
-        sodium_memzero(parent.privateKey)
-        sodium_memzero(parent.chainCode)
+        parent.privateKey.fill(0)
+        parent.chainCode.fill(0)
       }
     }
   }

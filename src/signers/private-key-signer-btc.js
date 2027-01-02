@@ -17,9 +17,6 @@
 import { networks, Psbt } from 'bitcoinjs-lib'
 import { DisposalError, UnsupportedOperationError, ValueError } from '@tetherto/wdk-wallet'
 
-// eslint-disable-next-line camelcase
-import { sodium_memzero } from 'sodium-universal'
-
 import { ECPair } from '../crypto-engine.js'
 import { resolveNetwork, resolveType } from '../primitives/index.js'
 import { getAddressFromPublicKey, signMessage, signPsbtWithKey } from './utils.js'
@@ -215,7 +212,7 @@ export default class PrivateKeySignerBtc {
     if (this._disposed) return
 
     if (this._account) {
-      sodium_memzero(this._account.privateKey)
+      this._account.privateKey.fill(0)
     }
     this._account = undefined
 
